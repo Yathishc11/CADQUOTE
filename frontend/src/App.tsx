@@ -33,6 +33,9 @@ import { SkeletonPage } from './components/ui';
 // Admin-only and heavy (charts): kept out of everyone else's bundle.
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 
+// Homepage prototypes: unlinked from the product, noindex, loaded only when visited.
+const LabRoutes = lazy(() => import('./lab/LabRoutes'));
+
 // The admin page is unlinked and lives at a per-deployment path. Anyone who is
 // not an admin (signed out included) gets the ordinary 404, so the URL does not
 // reveal that it exists. The API enforces the role independently.
@@ -65,6 +68,7 @@ function App() {
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/q/:token" element={<PublicQuotePage />} />
+          <Route path="/lab/*" element={<Suspense fallback={null}><LabRoutes /></Suspense>} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           {/* Policy pages are public: they must be readable before signing up. */}
           <Route path="/legal" element={<Navigate to="/legal/privacy" replace />} />
