@@ -571,6 +571,8 @@ class GeometryAnalysis(Base):
     solid_count = Column(Integer, nullable=True)
     # B-rep face count — drives per-feature machining time in pricing.
     face_count = Column(Integer, nullable=True)
+    # Area of planar faces (cm2, exact B-rep): flat areas finish faster than curved ones.
+    planar_area_cm2 = Column(Float, nullable=True)
     # Per-hole detail: [{diameter_mm, depth_mm, axis}, ...]
     brep_hole_data = Column(JSON, nullable=True)
     

@@ -356,6 +356,9 @@ class GeometryAnalysisResponse(BaseSchema):
     machining_direction_count: Optional[int] = Field(
         None, description="Distinct hole-axis directions from the exact B-rep (STEP only)"
     )
+    planar_area_cm2: Optional[float] = Field(
+        None, description="Total area of planar faces in cm2 from the exact B-rep (STEP only)"
+    )
     brep_hole_data: Optional[List[dict]] = Field(
         None, description="Exact B-rep holes: [{diameter_mm, depth_mm, axis}]"
     )

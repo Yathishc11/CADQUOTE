@@ -107,6 +107,26 @@ HP Beyond B21_HP drill) catalogues. Point `FEATURE_MODEL_CONFIG` at it to use it
   legacy cycle time (it was 0.13 to 0.44). Finishing still dominates (about 65 to 90 %). This does not
   show which model is right; real machining times are needed.
 
+## Finishing: flat versus curved surface
+
+Finishing used to treat all surface as contoured (25 % stepover). The exact B-rep now records
+`planar_area_cm2` (total area of planar faces, STEP + OCP only), stored in a new nullable column
+`geometry_analyses.planar_area_cm2` (migration `20261224_0030`, additive). Flat area is finished
+at `flat_stepover_ratio` (default 0.60 of cutter diameter), the rest at `curved_stepover_ratio`
+(0.25). Both are shop-practice defaults, settable in the `machine` block of the config; they are
+not catalogue values.
+
+* STL files, and STEP files analysed before this column existed, have no planar area, so all
+  surface is finished as curved (the old behaviour) and the result says so in `assumptions`.
+  Nothing re-analyses old rows automatically.
+* Not yet separated: walls finished by flank milling (one pass covers the whole wall height),
+  pockets whose corner radii force small cutters, and 3D contouring with a ball cutter.
+* Effect, on synthetic parts with an invented 80-100 % planar share: the feature model's finishing
+  time roughly halves, so its totals fall to 0.07-0.40 of the legacy cycle time (they were
+  0.11-0.66). The gap to the legacy engine WIDENS. That says nothing about which is right: the
+  legacy numbers were fitted to quoted prices, which include time this model does not yet
+  represent (small cutters in pockets, semi-finish and spring passes). Real machining times decide.
+
 ## Calibrating from real machining times
 
 The app already records predicted costing per quote and lets you enter the actual
