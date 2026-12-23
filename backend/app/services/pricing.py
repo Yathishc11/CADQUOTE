@@ -1,4 +1,5 @@
 """Rule-based CNC pricing engine with India-focused benchmark ranges."""
+import logging
 import math
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
@@ -18,7 +19,9 @@ from app.models.models import (
 from app.core.config import settings
 from app.services.dfm import analyze_dfm_metrics
 from app.services.threads import classify_threaded_holes
-from app.services.cutting import Hole, PartFeatures, estimate_cycle
+from app.services.cutting import ConfigError, Hole, PartFeatures, estimate_cycle, get_config
+
+logger = logging.getLogger(__name__)
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -458,24 +461,36 @@ class PricingEngine:
                     "note": "Not applicable: the feature model covers milling only.",
                 }
             else:
-                fm = estimate_cycle(
-                    self._part_features(inputs),
-                    material_key,
-                    tolerance_tier=(inputs.tolerance_tier or "general").lower(),
-                )
-                feature_model_applied = feature_model_mode == "on"
-                fm_total = float(fm["total_min"])
-                details["feature_model"] = {
-                    **fm,
-                    "mode": feature_model_mode,
-                    "applied": feature_model_applied,
-                    "legacy_base_cycle_min": round(legacy_base_cycle_time_min, 4),
-                    "ratio_to_legacy": round(fm_total / legacy_base_cycle_time_min, 3)
-                    if legacy_base_cycle_time_min > 0
-                    else None,
-                }
-                if feature_model_applied:
-                    base_cycle_time_min = fm_total
+                try:
+                    model_cfg = get_config(getattr(settings, "FEATURE_MODEL_CONFIG", ""))
+                except ConfigError as exc:
+                    # Never price from a half-understood config: report it and use the legacy model.
+                    logger.error("Feature model config unusable, using legacy cycle time: %s", exc)
+                    model_cfg = None
+                    details["feature_model"] = {"mode": feature_model_mode, "applied": False, "error": str(exc)}
+                if model_cfg is not None:
+                    fm = estimate_cycle(
+                        self._part_features(inputs),
+                        material_key,
+                        model_cfg.machine,
+                        tolerance_tier=(inputs.tolerance_tier or "general").lower(),
+                        data=model_cfg.cutting_data,
+                    )
+                    feature_model_applied = feature_model_mode == "on"
+                    fm_total = float(fm["total_min"])
+                    details["feature_model"] = {
+                        **fm,
+                        "mode": feature_model_mode,
+                        "applied": feature_model_applied,
+                        "config_source": model_cfg.source,
+                        "provenance": dict(model_cfg.provenance),
+                        "legacy_base_cycle_min": round(legacy_base_cycle_time_min, 4),
+                        "ratio_to_legacy": round(fm_total / legacy_base_cycle_time_min, 3)
+                        if legacy_base_cycle_time_min > 0
+                        else None,
+                    }
+                    if feature_model_applied:
+                        base_cycle_time_min = fm_total
 
         # Tolerance tier slows cutting; DFM issues (thin walls, tool access)
         # slow it further via per-rule adjustments instead of a flat surcharge.
@@ -1006,6 +1021,7 @@ class PricingEngine:
             surface_area_cm2=float(inputs.surface_area_cm2),
             bbox_cm=(float(inputs.bbox_x_cm), float(inputs.bbox_y_cm), float(inputs.bbox_z_cm)),
             holes=tuple(holes),
+            face_count=int(inputs.face_count) if inputs.face_count else None,
         )
 
     def _hole_feature_seconds(
