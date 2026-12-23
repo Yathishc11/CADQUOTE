@@ -3,7 +3,7 @@ import uuid
 import logging
 from typing import List
 
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, BackgroundTasks, Request
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -27,6 +27,8 @@ from app.services.dfm import analyze_dfm_from_geometry
 from app.services.threads import classify_threaded_holes
 from app.services.billing import consume_points, InsufficientPointsError, has_active_subscription
 from app.core.config import settings
+from app.services.storage import storage
+from app.core import ratelimit
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
@@ -38,6 +40,7 @@ router = APIRouter(
 
 @router.post("/upload", response_model=CADFileUploadResponse)
 async def upload_file(
+    request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
@@ -50,22 +53,33 @@ async def upload_file(
     
     The file will be validated, stored, and queued for geometry processing.
     """
-    cad_file, is_duplicate = await upload_cad_file(db, file, current_user.id)
+    # Per-account ceiling: each upload costs storage, an AV scan and a CAD
+    # analysis worker slot. Generous enough for a multi-file drop.
+    await ratelimit.enforce(
+        request, "files.upload", limit=60, window_seconds=600,
+        identifier=str(current_user.id),
+    )
 
     # Subscription gate: free-plan users may only work with the sample part.
     # Upload is the single choke point — everything downstream (pricing,
     # quoting, sharing) needs an uploaded file, so gating here covers it all.
-    if (
-        not has_active_subscription(current_user)
-        and cad_file.file_hash != settings.SAMPLE_PART_SHA256
-    ):
-        raise HTTPException(
-            status_code=402,
-            detail=(
-                "subscription_required: Your free plan includes the sample part only. "
-                "Upgrade to quote your own CAD files."
-            ),
-        )
+    # It runs inside upload_cad_file, after hashing and before the bytes are
+    # stored, so a refused upload no longer leaves an orphaned file.
+    is_subscribed = has_active_subscription(current_user)
+
+    def subscription_gate(file_hash: str) -> None:
+        if not is_subscribed and file_hash != settings.SAMPLE_PART_SHA256:
+            raise HTTPException(
+                status_code=402,
+                detail=(
+                    "subscription_required: Your free plan includes the sample part only. "
+                    "Upgrade to quote your own CAD files."
+                ),
+            )
+
+    cad_file, is_duplicate = await upload_cad_file(
+        db, file, current_user.id, gate=subscription_gate
+    )
 
     if is_duplicate:
         return CADFileUploadResponse(
@@ -89,6 +103,11 @@ async def upload_file(
             reference_id=str(cad_file.id),
         )
     except InsufficientPointsError:
+        # The row rolls back with the request; remove the stored bytes too.
+        try:
+            await storage.delete(cad_file.file_path)
+        except Exception:  # noqa: BLE001 - cleanup must not mask the 402
+            logger.warning("Could not remove refused upload %s", cad_file.file_path)
         raise HTTPException(status_code=402, detail="Insufficient points. Please top up to upload new files.")
     
     # Commit the file upload before starting background task

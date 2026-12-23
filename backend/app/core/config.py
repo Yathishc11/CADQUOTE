@@ -182,6 +182,16 @@ class Settings(BaseSettings):
 
     # Transport / hosting
     FORCE_HTTPS: bool = False  # redirect http -> https at the app layer
+    # Reverse proxies in front of the API that append to X-Forwarded-For
+    # (docker-compose nginx = 1; nginx behind a cloud load balancer = 2;
+    # 0 = trust no forwarding header and use the socket peer address).
+    TRUSTED_PROXY_COUNT: int = 1
+
+    # Let a matched marketplace vendor's machine rate, machine type and load
+    # replace the shop's own catalog values in pricing. Only meaningful when
+    # quotes are routed to those vendors; a shop quoting its own work keeps
+    # this off.
+    VENDOR_RATES_IN_PRICING: bool = False
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.

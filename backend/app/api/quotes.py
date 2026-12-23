@@ -5,7 +5,7 @@ from typing import List, Optional, Dict, Any
 from decimal import Decimal
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -45,6 +45,8 @@ from app.services.quote import (
     link_previous_version,
     family_root_id,
     family_filter,
+    record_customer_response,
+    QuoteRevisionConflict,
 )
 from app.services.storage import storage
 from app.services.document import generate_quote_document, ensure_quote_document
@@ -629,6 +631,8 @@ async def create_combined_quotation(
     apply_line_items(quote, [item.model_dump() for item in request.line_items] if request.line_items else None)
     try:
         await link_previous_version(db, current_user.id, quote, request.previous_version_id)
+    except QuoteRevisionConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -676,7 +680,9 @@ async def create_quotation(
             inspection_level_id=request.inspection_level_id,
             quantity=request.quantity,
             customer_id=request.customer_id,
-            customer_name=request.customer_name or current_user.full_name,
+            # No fallback to the shop owner's own name: a quote with no
+            # customer stays blank instead of reading "Prepared for" the seller.
+            customer_name=request.customer_name,
             customer_email=request.customer_email,
             customer_company=request.customer_company or current_user.company_name,
             rfq_number=request.rfq_number,
@@ -718,6 +724,8 @@ async def create_quotation(
             line_items=[item.model_dump() for item in request.line_items] if request.line_items else None,
             previous_version_id=request.previous_version_id,
         )
+    except QuoteRevisionConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     
@@ -727,8 +735,10 @@ async def create_quotation(
 
 @router.get("/quotes", response_model=List[QuoteListResponse])
 async def list_quotations(
-    skip: int = 0,
-    limit: int = 50,
+    # Bounded: a negative value used to reach Postgres as a 500 and an
+    # arbitrary limit dumped the whole table in one response.
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -962,9 +972,9 @@ async def record_quote_response(
     if quote.status in (QuoteStatus.ACCEPTED, QuoteStatus.DECLINED):
         raise HTTPException(status_code=409, detail="This quote already has a response")
 
-    quote.status = QuoteStatus.ACCEPTED if request.action == "accept" else QuoteStatus.DECLINED
-    quote.customer_response_note = (request.note or "").strip() or None
-    quote.responded_at = datetime.utcnow()
+    if not await record_customer_response(db, quote.id, request.action, request.note):
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="This quote already has a response")
     await db.commit()
 
     quote = await get_quote(db, current_user.id, quote.id)
@@ -1259,14 +1269,16 @@ async def delete_quote_attachment(
 def attachment_response(attachment: QuoteAttachment, content: bytes) -> Response:
     """Serve an uploaded drawing as a download (never rendered inline: it is
     user-supplied content on our origin)."""
-    from urllib.parse import quote as url_quote
+    from app.services.upload import content_disposition
 
-    safe_name = attachment.original_filename.replace('"', "")
     return Response(
         content=content,
         media_type=attachment.content_type,
         headers={
-            "Content-Disposition": f"attachment; filename=\"{safe_name}\"; filename*=UTF-8''{url_quote(safe_name)}",
+            # The shared helper ASCII-folds the plain filename=; interpolating
+            # the raw name made Starlette's Latin-1 header encoding raise (500)
+            # for names such as "图纸.pdf" or ones containing an en dash.
+            "Content-Disposition": content_disposition("attachment", attachment.original_filename),
             "X-Content-Type-Options": "nosniff",
         },
     )

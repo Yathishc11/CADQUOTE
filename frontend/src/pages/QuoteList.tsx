@@ -74,15 +74,17 @@ const QuoteRowActions = ({
     >
       <Eye className="w-4 h-4" />
     </Link>
-    <Link
-      to={`/quotes/${quote.id}/edit`}
-      onClick={(event) => event.stopPropagation()}
-      title="Edit in configure"
-      aria-label={`Edit in configure ${quote.quote_number}`}
-      className={buttonClasses('ghost', 'icon')}
-    >
-      <Pencil className="w-4 h-4" />
-    </Link>
+    {quote.status !== 'accepted' && quote.status !== 'declined' && (
+      <Link
+        to={`/quotes/${quote.id}/edit`}
+        onClick={(event) => event.stopPropagation()}
+        title="Edit in configure"
+        aria-label={`Edit in configure ${quote.quote_number}`}
+        className={buttonClasses('ghost', 'icon')}
+      >
+        <Pencil className="w-4 h-4" />
+      </Link>
+    )}
     <button
       type="button"
       onClick={(event) => onDownload(event, quote)}

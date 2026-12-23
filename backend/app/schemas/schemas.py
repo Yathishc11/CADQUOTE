@@ -396,6 +396,8 @@ class PricingOverrides(BaseModel):
     machine_efficiency_rate: Optional[float] = Field(None, ge=0.1, le=1.0)
     machine_setup_time_hours: Optional[float] = Field(None, ge=0)
     machine_name: Optional[str] = Field(None, max_length=100)
+    # A catalog machine row (the shop's own or a system default) to price with.
+    machine_rate_id: Optional[UUID] = None
     margin_factor: Optional[float] = Field(None, ge=1.0, le=5.0)
     vendor_margin_pct: Optional[float] = Field(None, ge=0, le=100)
     platform_commission_pct: Optional[float] = Field(None, ge=0, le=100)

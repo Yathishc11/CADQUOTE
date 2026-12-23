@@ -217,8 +217,17 @@ async def match_vendor_for_quote(
 
 
 def vendor_match_to_pricing_overrides(match_result: VendorMatchResult) -> Dict[str, Any]:
-    """Translate a match into quote-scoped pricing overrides."""
-    if not match_result.vendor:
+    """Translate a match into quote-scoped pricing overrides.
+
+    Off by default (VENDOR_RATES_IN_PRICING). The vendor table is global seed
+    data and the match always asks for a 3-axis mill, so injecting its rate and
+    machine type overrode the shop's own Cost Master on nearly every quote (a
+    turning shop got milling prices at a vendor's rate). The match is still
+    computed and recorded on the quote as a suggestion.
+    """
+    from app.core.config import settings
+
+    if not settings.VENDOR_RATES_IN_PRICING or not match_result.vendor:
         return {}
 
     overrides: Dict[str, Any] = {
