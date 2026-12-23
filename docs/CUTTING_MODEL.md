@@ -181,7 +181,11 @@ Inside the feature model a tolerance is a number (+/-, mm), set per feature:
   confirmed hole or dimension tolerance is supplied, the scope becomes "feature": features without their
   own tolerance are priced as general, so the list must include every toleranced feature.
 * ISO 286 values were typed from the standard, not checked against a licensed copy. The milling factors
-  are judgement. Inspection effort and lead-time still follow the part tier (not yet per feature).
+  are judgement.
+* **Inspection and lead time** follow the toleranced features once scope is "feature". Reamed holes and milled
+  +/-0.03 to 0.10 dimensions count as "precision"; bored holes and tighter milled dimensions count as "tight".
+  Each class adds its whole-part uplift (precision x1.5 / +0.5 day, tight x2.5 / +1.5 days) scaled by
+  count / 8, capped at that uplift. The 8 is judgement. With no per-feature tolerances the part tier applies as before.
 
 ## Surface roughness (Ra)
 

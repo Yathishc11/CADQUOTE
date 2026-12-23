@@ -94,6 +94,33 @@ def hole_process(diameter_mm: float, plus_minus_mm: float) -> str:
     return "secondary"
 
 
+# Inspection effort and lead time when tolerances are given per feature. The part tiers say
+# what inspecting a WHOLE part to that tier costs (x1.5 precision, x2.5 tight; +0.5 / +1.5 days).
+# A single toleranced feature costs a share of that: its class counts toward the whole-part
+# figure and reaches it at INSPECTION_FULL_AT such features. Judgement, not measured.
+INSPECTION_MULTIPLIER = {"precision": 1.5, "tight": 2.5}
+LEAD_TIME_DAYS = {"precision": 0.5, "tight": 1.5}
+INSPECTION_FULL_AT = 8
+
+
+def feature_tolerance_burden(classes: Mapping[str, int]) -> Dict[str, Any]:
+    """Inspection multiplier and extra lead-time days from the toleranced features.
+
+    ``classes`` counts features by class: "precision" (reamed holes, milled +/-0.03 to 0.10) and
+    "tight" (bored holes, milled below +/-0.03). Each class adds its whole-part uplift scaled by
+    count / INSPECTION_FULL_AT, capped at that uplift, so many features approach the old
+    whole-part figure and one feature costs an eighth of it.
+    """
+    multiplier = 1.0
+    days = 0.0
+    for cls in ("precision", "tight"):
+        share = min(1.0, max(int(classes.get(cls, 0)), 0) / INSPECTION_FULL_AT)
+        multiplier += (INSPECTION_MULTIPLIER[cls] - 1.0) * share
+        days += LEAD_TIME_DAYS[cls] * share
+    return {"inspection_multiplier": min(multiplier, INSPECTION_MULTIPLIER["tight"]),
+            "lead_time_add_days": min(days, LEAD_TIME_DAYS["tight"])}
+
+
 def surface_tolerance_factor(plus_minus_mm: float) -> float:
     """Finishing-time multiplier for a milled dimension, by its +/- tolerance (mm).
 
@@ -611,7 +638,20 @@ def estimate_cycle(
                       "basis": f"{features.face_count} faces x {machine.face_overhead_min:g} min"})
     tool_uses = [{"kind": k, "diameter_mm": dm, "thread": th, "minutes": round(m, 4)}
                  for (k, dm, th), m in sorted(tool_min.items()) if m > 0]
+    classes = {"precision": 0, "tight": 0}
+    for r in hole_reports:
+        if r["process"] == "ream":
+            classes["precision"] += 1
+        elif r["process"] in ("bore", "secondary"):
+            classes["tight"] += 1
+    for r in dimension_reports:
+        if r["factor"] >= 2.0:
+            classes["tight"] += 1
+        elif r["factor"] > 1.0:
+            classes["precision"] += 1
     result = {
+        "tolerance_scope": features.tolerance_scope,
+        "tolerance_classes": classes,
         "model_version": MODEL_VERSION,
         "total_min": round(total, 4),
         "lines": lines,

@@ -19,7 +19,7 @@ from app.models.models import (
 from app.core.config import settings
 from app.services.dfm import analyze_dfm_metrics
 from app.services.threads import classify_threaded_holes
-from app.services.cutting import ConfigError, Hole, PartFeatures, estimate_cycle, get_config
+from app.services.cutting import ConfigError, Hole, PartFeatures, estimate_cycle, feature_tolerance_burden, get_config
 from app.services.requirements import apply_requirements
 from app.services.scrap import scrap_allowance, scrap_probability
 from app.services.tooling import CatalogError, cost_tool_list, get_catalog
@@ -529,6 +529,13 @@ class PricingEngine:
         tolerance = self.TOLERANCE_TIERS.get(
             (inputs.tolerance_tier or "general").lower(), self.TOLERANCE_TIERS["general"]
         )
+        # Tolerances given per feature drive inspection effort and lead time by what is
+        # actually toleranced (a reamed hole is checked with a gauge, not a CMM), instead of
+        # the whole-part tier.
+        fm_detail = details.get("feature_model") or {}
+        if feature_model_applied and fm_detail.get("tolerance_scope") == "feature":
+            burden = feature_tolerance_burden(fm_detail["tolerance_classes"])
+            tolerance = {**tolerance, **burden, "label": "Per feature (see feature_model.tolerance_classes)"}
         dfm_adjustments = self._dfm_cost_adjustments(dfm_analysis["issues"])
 
         # Setup count is needed here because every setup adds per-part
