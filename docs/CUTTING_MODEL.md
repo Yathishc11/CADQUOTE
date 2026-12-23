@@ -127,6 +127,44 @@ not catalogue values.
   legacy numbers were fitted to quoted prices, which include time this model does not yet
   represent (small cutters in pockets, semi-finish and spring passes). Real machining times decide.
 
+## Phases 2 and 3, tool-list costing and scrap
+
+**Live status.** `FEATURE_CYCLE_MODEL` now defaults to `on`. It is NOT validated against real
+machining times. On synthetic parts it ran at 0.07 to 0.66 of the legacy cycle time, so by default a
+floor (`FEATURE_MODEL_MIN_RATIO=0.5`) stops it pricing below half the legacy estimate. The result
+reports whether the floor was applied (`details.feature_model.floor`). Set the ratio to 0 to remove
+the floor, or `FEATURE_CYCLE_MODEL=off` to return to the legacy engine.
+
+**Phase 2: per-feature requirements** (`services/requirements.py`). Hole tolerance (per hole, not
+whole-part), explicit threads, pockets (corner radius picks the cutter, which sets roughing and
+finishing time) and a surface-roughness requirement (curved-area stepover from cusp height
+`s = sqrt(8 R h)`, `h = 4 Ra`; a judgement multiplier on flat area). Only requirements marked
+`confirmed: true` change a price; the rest are listed in `requirements_ignored`. Pockets are not yet
+extracted from the STEP file: they arrive as confirmed requirements until a B-rep pocket extractor exists.
+
+**Phase 3: confidence** (`services/calibration.py`). Calibration now runs leave-one-out (refit
+without each part, predict it) and writes the p80 absolute error as `confidence.band_pct`. Each quote
+then carries a low/high cycle-time range. With no calibration there is no range, only a statement
+that it is uncalibrated. Needs at least 7 timed parts.
+
+**Tool-list costing** (`services/tooling.py`). Each tool the model uses costs `cutting minutes / tool
+life x tool price`, from your CSV catalogue (`TOOL_CATALOG_PATH`, header in
+`backend/data/tool_catalog_template.csv`). It replaces the per-hole and complexity guesses; the per-material
+base and DFM special tooling stay. A tool missing from the catalogue is charged at the legacy per-hour
+wear rate and listed as unpriced. No catalogue = legacy tooling cost. Not modelled: regrinding,
+breakage, how life changes with the speed actually run.
+
+**Scrap** (`services/scrap.py`, `SCRAP_MODEL`, default `shadow`). Probability from tolerance tier,
+material, thin walls, deep holes, tapped holes in hard material and extra setups; cost =
+variable cost x p / (1 - p). Every coefficient is judgement. `blend_with_history` shrinks the model
+toward your logged scrap. `on` charges it on top of the existing 5 to 20 % risk factor, which
+already covers some scrap, so check the combined effect first.
+
+**CAM programming time.** Still the legacy formula (setups, holes, surface area). Toolpath length
+sets cutting time, not programming time; programming follows the number of operations and setups.
+The operation count is now reported in `details.cam_programming.feature_operation_count` so it can be
+fitted to real programming hours. It does not change the price yet.
+
 ## Calibrating from real machining times
 
 The app already records predicted costing per quote and lets you enter the actual

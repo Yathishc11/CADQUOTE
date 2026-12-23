@@ -47,6 +47,8 @@ COARSE_PITCH_MM: Dict[str, float] = {
 
 # Standard solid end-mill diameters (mm) the roughing cutter is chosen from.
 STANDARD_CUTTERS_MM: Tuple[float, ...] = (6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0)
+# Pockets can force smaller cutters than the part's general roughing cutter.
+POCKET_CUTTERS_MM: Tuple[float, ...] = (3.0, 4.0) + STANDARD_CUTTERS_MM
 
 # Tolerance tiers apply to FINISHING and HOLES only. Roughing is unaffected by a
 # tolerance, so (unlike the legacy single multiplier) it is not slowed.
@@ -114,6 +116,19 @@ class MachineSpec:
 class Hole:
     diameter_mm: float
     depth_mm: Optional[float] = None  # None when unknown (e.g. STL): assumed 2 x diameter
+    # Per-feature requirements (customer, estimator or a CONFIRMED drawing read).
+    tolerance_tier: Optional[str] = None  # overrides the part tier for this hole only
+    thread: Optional[str] = None          # e.g. "M6": tap this thread even if the size is not a tap drill
+
+
+@dataclass(frozen=True)
+class Pocket:
+    """A milled pocket. Its corner radius decides the largest cutter that fits."""
+
+    area_cm2: float                           # floor area
+    depth_mm: float
+    min_corner_radius_mm: Optional[float] = None  # None: unknown, general cutter assumed
+    perimeter_mm: Optional[float] = None          # None: estimated as a square of the same area
 
 
 @dataclass(frozen=True)
@@ -127,6 +142,10 @@ class PartFeatures:
     # a STEP analysed before this was recorded). Unknown means all area is
     # treated as curved, the slower and safer assumption.
     planar_area_cm2: Optional[float] = None
+    pockets: Tuple[Pocket, ...] = field(default_factory=tuple)
+    # Required surface roughness Ra in micrometres, if specified. Finer than the
+    # default finishing leaves slows finishing (see ``_finish_requirement``).
+    surface_roughness_ra_um: Optional[float] = None
 
 
 # --- Formulas ---------------------------------------------------------------
@@ -219,6 +238,39 @@ def finishing_rate_cm2_min(
     return ratio * cutter_mm * feed / 100.0 * machine.finish_efficiency
 
 
+def pocket_cutter_mm(pocket: Pocket, fallback_mm: float) -> float:
+    """Largest standard cutter whose diameter fits twice the pocket's corner radius."""
+    if not pocket.min_corner_radius_mm or pocket.min_corner_radius_mm <= 0:
+        return fallback_mm
+    fits = [d for d in POCKET_CUTTERS_MM if d <= 2.0 * pocket.min_corner_radius_mm]
+    return fits[-1] if fits else POCKET_CUTTERS_MM[0]
+
+
+# Engineering judgement, NOT measured: finer finishes need slower passes. Replace
+# with fitted values once timed parts with a roughness requirement exist.
+RA_FLAT_PENALTY = ((0.8, 1.5), (1.6, 1.15))  # (Ra <= um, time multiplier)
+RA_CUSP_FACTOR = 4.0                          # cusp height ~ 4 x Ra for a saw-tooth profile
+
+
+def _finish_requirement(ra_um: Optional[float], machine: MachineSpec, cutter_mm: float) -> Dict[str, float]:
+    """How a roughness requirement changes flat and curved finishing.
+
+    Curved: the stepover is set by cusp height h = s^2 / (8 R) for a ball of radius R,
+    so s = sqrt(8 R h) with h = 4 x Ra. It can only reduce the default stepover.
+    Flat: a time multiplier from ``RA_FLAT_PENALTY``.
+    """
+    curved_ratio = machine.curved_stepover_ratio
+    flat_mult = 1.0
+    if ra_um and ra_um > 0:
+        h_mm = RA_CUSP_FACTOR * ra_um / 1000.0
+        curved_ratio = min(curved_ratio, math.sqrt(8.0 * (cutter_mm / 2.0) * h_mm) / cutter_mm)
+        for limit, mult in RA_FLAT_PENALTY:
+            if ra_um <= limit:
+                flat_mult = mult
+                break
+    return {"curved_ratio": curved_ratio, "flat_mult": flat_mult}
+
+
 def _thread_for(diameter_mm: float) -> Optional[str]:
     """Metric thread whose standard tap-drill size matches this hole, if any."""
     from app.services.threads import TAP_DRILL_SIZES_MM, TOLERANCE_MM
@@ -234,54 +286,60 @@ def hole_operations(
 ) -> Dict[str, Any]:
     """Time every operation a hole needs: spot, drill (with pecking), tap/ream/bore."""
     d = hole.diameter_mm
+    if hole.tolerance_tier in TOLERANCE_FINISH_FACTOR:
+        tolerance_tier = hole.tolerance_tier  # this hole's own requirement wins
     assumed_depth = hole.depth_mm is None or hole.depth_mm <= 0
     depth = 2.0 * d if assumed_depth else float(hole.depth_mm)
     ops: List[Dict[str, Any]] = []
     tools: Set[str] = set()
+    uses: Dict[Tuple[str, float, str], float] = {}
 
-    def add(name: str, seconds: float) -> None:
+    def add(name: str, seconds: float, tool: Optional[Tuple[str, float, str]] = None) -> None:
         ops.append({"op": name, "seconds": round(seconds, 2)})
+        if tool is not None:
+            uses[tool] = uses.get(tool, 0.0) + seconds
 
     add("position", 1.5)
+    spot = ("spot drill", 0.0, "")
 
     if d > 20.0:
         # Too large to drill solid: drill a 16 mm pilot, then mill out the rest by
         # helical interpolation and finish the bore wall.
         pilot = _drill_seconds(cut, machine, 16.0, depth)
         tools.add("drill Ø16 (pilot)")
-        add("pilot drill", pilot["seconds"])
+        add("pilot drill", pilot["seconds"], ("drill", 16.0, ""))
         remainder_cm3 = math.pi / 4.0 * (d**2 - 16.0**2) * depth / 1000.0
-        add("interpolate bore", remainder_cm3 / max(rough_mrr, 0.1) * 60.0)
+        add("interpolate bore", remainder_cm3 / max(rough_mrr, 0.1) * 60.0, ("end mill", 10.0, ""))
         wall_cm2 = math.pi * d * depth / 100.0
         factor = TOLERANCE_FINISH_FACTOR.get(tolerance_tier, 1.0)
-        add("finish bore wall", wall_cm2 / max(finish_rate, 0.1) * 60.0 * factor)
+        add("finish bore wall", wall_cm2 / max(finish_rate, 0.1) * 60.0 * factor, ("end mill", 10.0, ""))
         tools.add("end mill (interpolation)")
     else:
         if d >= 3.0:
-            add("spot drill", 2.0)
+            add("spot drill", 2.0, spot)
             tools.add("spot drill")
         drilled = _drill_seconds(cut, machine, d, depth)
-        add("drill", drilled["seconds"])
+        add("drill", drilled["seconds"], ("drill", d, ""))
         if drilled["pecks"]:
-            add(f"peck x{drilled['pecks']}", drilled["peck_seconds"])
+            add(f"peck x{drilled['pecks']}", drilled["peck_seconds"], ("drill", d, ""))
         tools.add(f"drill Ø{d:g}")
 
-        thread = _thread_for(d)
+        thread = hole.thread if hole.thread in COARSE_PITCH_MM else _thread_for(d)
         if thread:
             nominal = float(thread[1:])
             pitch = COARSE_PITCH_MM[thread]
             tap_rpm = min(1000.0 * 0.25 * cut.vc_drill / (math.pi * nominal), 1500.0, machine.max_rpm)
             thread_depth = min(depth, 2.0 * nominal)
-            add(f"tap {thread}", 2.0 * thread_depth / (tap_rpm * pitch) * 60.0 + 1.0)
+            add(f"tap {thread}", 2.0 * thread_depth / (tap_rpm * pitch) * 60.0 + 1.0, ("tap", nominal, thread))
             tools.add(f"tap {thread}")
         elif 3.0 <= d <= 20.0 and tolerance_tier in ("precision", "tight"):
             ream_rpm = rpm_for_surface_speed(0.5 * cut.vc_drill, d, machine.max_rpm)
             ream_feed = 2.0 * min(max(cut.fn_drill_per_mm * d, 0.015), 0.40) * ream_rpm
             ream = (depth + 0.3 * d) / ream_feed * 60.0 + 2.0
-            add("ream", ream)
+            add("ream", ream, ("reamer", d, ""))
             tools.add(f"reamer Ø{d:g}")
             if tolerance_tier == "tight":
-                add("finish bore", ream * 1.0 + 4.0)
+                add("finish bore", ream * 1.0 + 4.0, ("boring bar", d, ""))
                 tools.add("boring bar")
 
     return {
@@ -291,6 +349,9 @@ def hole_operations(
         "operations": ops,
         "seconds": sum(o["seconds"] for o in ops),
         "tools": sorted(tools),
+        "tool_seconds": [{"kind": k, "diameter_mm": dm, "thread": th, "seconds": round(sec, 2)}
+                         for (k, dm, th), sec in uses.items()],
+        "tolerance_tier": tolerance_tier,
     }
 
 
@@ -318,6 +379,7 @@ def estimate_cycle(
     machine: Optional[MachineSpec] = None,
     tolerance_tier: str = "general",
     data: Optional[Mapping[str, CuttingData]] = None,
+    confidence: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Cutting cycle time for one part (excluding setup handling), with a full breakdown."""
     machine = machine or MachineSpec()
@@ -333,8 +395,9 @@ def estimate_cycle(
 
     cutter = roughing_cutter_mm(bbox_cm)
     rough = roughing_rate(cut, machine, cutter)
-    finish_rate = finishing_rate_cm2_min(cut, machine)  # curved-surface rate
-    flat_rate = finishing_rate_cm2_min(cut, machine, stepover_ratio=machine.flat_stepover_ratio)
+    req = _finish_requirement(features.surface_roughness_ra_um, machine, 10.0)
+    finish_rate = finishing_rate_cm2_min(cut, machine, stepover_ratio=req["curved_ratio"])  # curved
+    flat_rate = finishing_rate_cm2_min(cut, machine, stepover_ratio=machine.flat_stepover_ratio) / req["flat_mult"]
 
     # Holes first, so their volume and wall area are not charged twice.
     hole_reports = [hole_operations(cut, machine, h, tier, rough["effective_cm3_min"], finish_rate) for h in features.holes]
@@ -344,46 +407,104 @@ def estimate_cycle(
     if any(r["depth_assumed"] for r in hole_reports):
         assumptions.append("Some hole depths are unknown (no exact B-rep); assumed 2 x diameter.")
 
+    tol_factor = TOLERANCE_FINISH_FACTOR[tier]
     removal_cm3 = max(box_cm3 - features.volume_cm3 - hole_volume_cm3, 0.0)
+    finish_area_cm2 = max(features.surface_area_cm2 - hole_wall_cm2, 0.0)
+    planar_left = None if features.planar_area_cm2 is None else max(features.planar_area_cm2, 0.0)
+
+    # Pockets: removed and finished with the cutter their corner radius allows,
+    # then taken out of the general roughing volume and finishing area.
+    pocket_reports: List[Dict[str, Any]] = []
+    pocket_rough_min = pocket_finish_min = 0.0
+    tool_min: Dict[Tuple[str, float, str], float] = {}
+    for pk in features.pockets:
+        if pk.area_cm2 <= 0 or pk.depth_mm <= 0:
+            continue
+        d = pocket_cutter_mm(pk, cutter)
+        vol = pk.area_cm2 * pk.depth_mm / 10.0
+        vol_used = min(vol, removal_cm3)
+        removal_cm3 -= vol_used
+        rate = roughing_rate(cut, machine, d)["effective_cm3_min"]
+        perim = pk.perimeter_mm if pk.perimeter_mm else 4.0 * math.sqrt(pk.area_cm2 * 100.0)
+        wall_cm2 = perim * pk.depth_mm / 100.0
+        passes = math.ceil(pk.depth_mm / (1.5 * d))
+        rpm = rpm_for_surface_speed(cut.vc_finish, d, machine.max_rpm)
+        feed = table_feed_mm_min(rpm, 0.6 * cut.fz_rough_per_mm * d, cut.flutes)
+        wall_min = perim * passes / max(feed * machine.finish_efficiency, 1.0) * tol_factor
+        floor_rate = finishing_rate_cm2_min(cut, machine, d, machine.flat_stepover_ratio) / req["flat_mult"]
+        floor_min = pk.area_cm2 / max(floor_rate, 0.1) * tol_factor
+        rough_min_p = vol_used / max(rate, 0.1)
+        pocket_rough_min += rough_min_p
+        pocket_finish_min += wall_min + floor_min
+        finish_area_cm2 = max(finish_area_cm2 - pk.area_cm2 - wall_cm2, 0.0)
+        if planar_left is not None:
+            planar_left = max(planar_left - pk.area_cm2 - wall_cm2, 0.0)
+        tool_min[("end mill", d, "")] = tool_min.get(("end mill", d, ""), 0.0) + rough_min_p + wall_min + floor_min
+        pocket_reports.append({"cutter_mm": d, "volume_cm3": round(vol_used, 3), "wall_passes": passes,
+                               "rough_min": round(rough_min_p, 4), "finish_min": round(wall_min + floor_min, 4),
+                               "cutter_from_corner_radius": bool(pk.min_corner_radius_mm)})
+        if not pk.min_corner_radius_mm:
+            assumptions.append("A pocket has no corner radius: the general roughing cutter was assumed.")
+        if not pk.perimeter_mm:
+            assumptions.append("A pocket has no perimeter: estimated as a square of the same floor area.")
+
     rough_min = removal_cm3 / max(rough["effective_cm3_min"], 0.1)
 
-    finish_area_cm2 = max(features.surface_area_cm2 - hole_wall_cm2, 0.0)
-    if features.planar_area_cm2 is None:
+    if planar_left is None:
         flat_cm2 = 0.0
         assumptions.append("Flat vs curved area unknown (no exact B-rep): all surface finished as curved.")
     else:
-        flat_cm2 = min(max(features.planar_area_cm2, 0.0), finish_area_cm2)
+        flat_cm2 = min(planar_left, finish_area_cm2)
     curved_cm2 = finish_area_cm2 - flat_cm2
-    tol_factor = TOLERANCE_FINISH_FACTOR[tier]
-    finish_min = (flat_cm2 / max(flat_rate, 0.1) + curved_cm2 / max(finish_rate, 0.1)) * tol_factor
+    general_finish_min = (flat_cm2 / max(flat_rate, 0.1) + curved_cm2 / max(finish_rate, 0.1)) * tol_factor
+    finish_min = general_finish_min + pocket_finish_min
+    if features.surface_roughness_ra_um:
+        assumptions.append(f"Ra {features.surface_roughness_ra_um:g} um requirement applied to finishing "
+                           "(cusp-height stepover on curved area; judgement multiplier on flat area).")
+
+    tool_min[("end mill", cutter, "")] = tool_min.get(("end mill", cutter, ""), 0.0) + rough_min
+    tool_min[("end mill", 10.0, "")] = tool_min.get(("end mill", 10.0, ""), 0.0) + general_finish_min
+    for r in hole_reports:
+        for u in r["tool_seconds"]:
+            key = (u["kind"], u["diameter_mm"], u["thread"])
+            tool_min[key] = tool_min.get(key, 0.0) + u["seconds"] / 60.0
 
     tools: Set[str] = {f"rough end mill Ø{cutter:g}", "finish end mill Ø10"}
+    for r in pocket_reports:
+        tools.add(f"pocket end mill Ø{r['cutter_mm']:g}")
     for r in hole_reports:
         tools.update(r["tools"])
     tool_change_min = len(tools) * machine.tool_change_s / 60.0
 
     holes_min = holes_s / 60.0
     overhead_min = machine.face_overhead_min * (features.face_count or 0)
-    total = rough_min + holes_min + finish_min + tool_change_min + overhead_min
+    rough_total_min = rough_min + pocket_rough_min
+    total = rough_total_min + holes_min + finish_min + tool_change_min + overhead_min
     lines = [
-        {"name": "Roughing", "minutes": round(rough_min, 4),
+        {"name": "Roughing", "minutes": round(rough_total_min, 4),
          "basis": f"{removal_cm3:.1f} cm3 at {rough['effective_cm3_min']:.1f} cm3/min "
-                  f"(limited by {rough['limited_by']}, {cutter:g} mm cutter)"},
+                  f"(limited by {rough['limited_by']}, {cutter:g} mm cutter)"
+                  + (f" + {len(pocket_reports)} pocket(s) with their own cutters" if pocket_reports else "")},
         {"name": "Holes", "minutes": round(holes_min, 4), "basis": f"{len(hole_reports)} hole(s), each timed from diameter and depth"},
         {"name": "Finishing", "minutes": round(finish_min, 4),
          "basis": f"{flat_cm2:.1f} cm2 flat at {flat_rate:.1f} cm2/min + {curved_cm2:.1f} cm2 curved at "
-                  f"{finish_rate:.1f} cm2/min, tolerance x{tol_factor:g}"},
+                  f"{finish_rate:.1f} cm2/min, tolerance x{tol_factor:g}"
+                  + (f" + pocket walls/floors {pocket_finish_min:.2f} min" if pocket_reports else "")},
         {"name": "Tool changes", "minutes": round(tool_change_min, 4), "basis": f"{len(tools)} distinct tools"},
     ]
     if overhead_min > 0:
         lines.append({"name": "Feature overhead", "minutes": round(overhead_min, 4),
                       "basis": f"{features.face_count} faces x {machine.face_overhead_min:g} min"})
-    return {
+    tool_uses = [{"kind": k, "diameter_mm": dm, "thread": th, "minutes": round(m, 4)}
+                 for (k, dm, th), m in sorted(tool_min.items()) if m > 0]
+    result = {
         "model_version": MODEL_VERSION,
         "total_min": round(total, 4),
         "lines": lines,
         "tools": sorted(tools),
+        "tool_uses": tool_uses,
         "holes": hole_reports,
+        "pockets": pocket_reports,
         "roughing": {k: round(v, 3) if isinstance(v, float) else v for k, v in rough.items()},
         "assumptions": assumptions,
         "calibration": {
@@ -393,6 +514,26 @@ def estimate_cycle(
             "cutting_data_source": cut.source,
             "cutting_data_status": cut.status,
         },
+    }
+    result["confidence"] = confidence_range(total, confidence)
+    return result
+
+
+def confidence_range(total_min: float, confidence: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Time range from the calibration's measured out-of-sample error, or an honest 'unknown'.
+
+    Never invents a band: with no calibration there is no number to give.
+    """
+    if not confidence or not confidence.get("band_pct"):
+        return {"calibrated": False, "note": "Not calibrated against real machining times: no error range can be stated."}
+    band = float(confidence["band_pct"]) / 100.0
+    return {
+        "calibrated": True,
+        "band_pct": float(confidence["band_pct"]),
+        "low_min": round(total_min / (1.0 + band), 4),
+        "high_min": round(total_min * (1.0 + band), 4),
+        "n_samples": confidence.get("n_samples"),
+        "basis": confidence.get("basis", "calibration"),
     }
 
 
@@ -411,6 +552,8 @@ class ModelConfig:
     machine: MachineSpec
     source: str = "built-in defaults"
     provenance: Mapping[str, Any] = field(default_factory=dict)
+    # Out-of-sample error from calibration (band_pct, n_samples, basis); empty = uncalibrated.
+    confidence: Mapping[str, Any] = field(default_factory=dict)
 
 
 DEFAULT_CONFIG = ModelConfig(cutting_data=CUTTING_DATA, machine=MachineSpec())
@@ -475,7 +618,15 @@ def parse_config(raw: Mapping[str, Any], source: str = "inline") -> ModelConfig:
             kc1=None if kc1 is None else float(kc1), mc=None if mc is None else float(mc),
             **{n: float(entry[n]) for n in _CUT_NUMERIC},
         )
-    return ModelConfig(cutting_data=table, machine=machine, source=source, provenance=dict(raw.get("provenance") or {}))
+    conf = dict(raw.get("confidence") or {})
+    if conf:
+        band, n = conf.get("band_pct"), conf.get("n_samples")
+        if isinstance(band, bool) or not isinstance(band, (int, float)) or not 1.0 <= band <= 500.0:
+            raise ConfigError(f"confidence.band_pct must be a number between 1 and 500, got {band!r}")
+        if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 1):
+            raise ConfigError(f"confidence.n_samples must be a positive integer, got {n!r}")
+    return ModelConfig(cutting_data=table, machine=machine, source=source,
+                       provenance=dict(raw.get("provenance") or {}), confidence=conf)
 
 
 _CONFIG_CACHE: Dict[Tuple[str, float], ModelConfig] = {}

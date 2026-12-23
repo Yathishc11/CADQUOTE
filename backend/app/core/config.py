@@ -190,12 +190,20 @@ class Settings(BaseSettings):
     #   on     - price machining time from the feature model (milling only)
     # It runs on unvalidated starting cutting data, so use shadow to compare
     # against real machining times before ever switching to on.
-    FEATURE_CYCLE_MODEL: str = "off"
+    FEATURE_CYCLE_MODEL: str = "on"
     # Optional JSON file with cited cutting data and calibrated machine values
     # (see docs/CUTTING_MODEL.md and backend/data/cutting_model.example.json).
     # A bad file is reported in the price details and logged; it never silently
     # falls back to defaults.
     FEATURE_MODEL_CONFIG: str = ""
+    # Safety floor: in "on" mode the feature model may not price machining below this
+    # share of the legacy cycle time. On synthetic parts it ran at 0.07-0.66 of legacy
+    # with no real timings to say which is right. 0 disables the floor.
+    FEATURE_MODEL_MIN_RATIO: float = 0.5
+    # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
+    TOOL_CATALOG_PATH: str = ""
+    # Scrap allowance: off | shadow (reported, not charged) | on (charged on top of the risk factor).
+    SCRAP_MODEL: str = "shadow"
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.
