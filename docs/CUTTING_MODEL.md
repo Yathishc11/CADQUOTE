@@ -1,16 +1,16 @@
 # Feature-based cycle-time model (experimental)
 
 `backend/app/services/cutting.py` times each machined feature from cutting
-mechanics instead of from blended rates. It is **experimental, off by default,
-and not validated against real machining times**. Read "Status" before using it.
+mechanics instead of from blended rates. `calibration.py` fits it to real
+machining times. It is **experimental, off by default, and not validated against
+real machining times**. Read "Status" before using it.
 
 ## Why
 
 The legacy engine (`PricingEngine.calculate_price`) estimates machining time
 from one blended removal-rate band per material, one finishing rate, and a
-face-count power law. Those constants were fitted to a small set of benchmark
-parts, so every part is timed by the same few numbers. Examples of what that
-cannot express:
+face-count power law, fitted to a small set of benchmark parts. Examples of what
+that cannot express:
 
 - the B-rep measures each hole's depth, but pricing only used its diameter;
 - a ±0.01 mm tolerance multiplied the **whole** part's machining time by 2.0,
@@ -20,8 +20,9 @@ cannot express:
 
 ## What it does
 
-For one part it returns roughing, holes, finishing and tool-change time, with a
-per-hole operation list (spot, drill, pecks, tap, ream, bore) and the tool list.
+For one part it returns roughing, holes, finishing, tool-change and (once
+calibrated) per-face overhead time, with a per-hole operation list (spot, drill,
+pecks, tap, ream, bore) and the tool list.
 
 | Quantity | Formula |
 |---|---|
@@ -33,8 +34,8 @@ per-hole operation list (spot, drill, pecks, tap, ream, bore) and the tool list.
 | Roughing time | `(box − part − hole volume) / (MRR · toolpath efficiency)` |
 | Finishing time | `(area − hole walls) / (stepover · feed · efficiency) × tolerance factor` |
 
-Tolerance (`precision` ×1.35, `tight` ×2.0) now scales **finishing and holes
-only** (precision adds reaming, tight adds reaming and a finish bore).
+Tolerance (`precision` ×1.35, `tight` ×2.0) scales **finishing and holes only**
+(precision adds reaming, tight adds reaming and a finish bore).
 
 ## Sources, and what they do not cover
 
@@ -45,17 +46,16 @@ worked examples on CNC Cookbook:
 - <https://www.cnccookbook.com/material-removal-rate-optimizing-mrr-for-bigger-profits/>
 
 `tests/test_cutting.py` reproduces their examples (800 SFM on 0.5 in = 6112 RPM;
-6112 RPM, 0.001 in, 4 flutes = 24.448 IPM). CNC Cookbook describes these as
+6112 RPM, 0.001 in, 4 flutes = 24.448 IPM). CNC Cookbook calls these formulas
 "idealized". It publishes **no specific-cutting-force table, no titanium data and
-no complete surface-speed table** (the charts are images and its calculators are
+no complete surface-speed table** (its charts are images and its calculators are
 paid products, so none of that is copied here).
 
-The per-material values in `CUTTING_DATA` (surface speed, chip load, `kc`) are
-**typical carbide starting values of the kind published in tool-maker
+The per-material values built into `CUTTING_DATA` (surface speed, chip load,
+`kc`) are **typical carbide starting values of the kind published in tool-maker
 catalogues. They are not from CNC Cookbook and have not been verified for this
-shop's tools or machines.** Replace them with your tooling vendor's data.
-`MachineSpec.toolpath_efficiency` (default 0.40) is a calibration knob, not a
-measurement.
+shop's tools or machines.** Replace them with catalogue data using the config
+file below, which records the source and page of every value.
 
 ## Turning it on
 
@@ -63,35 +63,100 @@ Set in the backend environment (`.env` is read by docker compose):
 
 ```
 FEATURE_CYCLE_MODEL=shadow
+FEATURE_MODEL_CONFIG=/app/data/cutting_model.json   # optional
 ```
 
-| Value | Effect |
+| `FEATURE_CYCLE_MODEL` | Effect |
 |---|---|
 | `off` (default) | Nothing changes. |
-| `shadow` | The price is unchanged. `details.feature_model` is added to each priced quote with the model's breakdown, `legacy_base_cycle_min` and `ratio_to_legacy`. |
-| `on` | Machining time comes from the feature model (milling only; turning stays legacy), and the legacy whole-part tolerance multiplier is dropped. |
+| `shadow` | The price is unchanged. `details.feature_model` is added to each priced quote with the breakdown, `legacy_base_cycle_min` and `ratio_to_legacy`. |
+| `on` | Machining time comes from the feature model (milling only; turning stays legacy) and the legacy whole-part tolerance multiplier is dropped. |
+
+If `FEATURE_MODEL_CONFIG` is set but the file is missing or invalid, the error is
+logged and reported in `details.feature_model.error`, and the **legacy** cycle
+time is used. It never silently prices with default values.
+
+## Cutting data from a catalogue: `cutting_model.example.json`
+
+Copy `backend/data/cutting_model.example.json`, put your catalogue values in, and
+fill in `source` (catalogue, edition, page) and `status`. `status` is
+`unverified` until someone has checked the figure against the source. Both are
+echoed in every price's `feature_model.calibration`, so a number can always be
+traced to where it came from.
+
+## Calibrating from real machining times
+
+The app already records predicted costing per quote and lets you enter the actual
+`machining_time_min`. To fit the model, list timed parts in a CSV (header in
+`backend/data/calibration_template.csv`) and run:
+
+```
+cd backend
+python -m app.services.calibration samples.csv --out data/cutting_model.json
+```
+
+It fits three knobs by weighted non-negative least squares on **relative** error:
+roughing efficiency, finishing efficiency and per-face overhead. It needs at
+least 6 parts, only fits a knob the parts can identify (a term under 3% of the
+typical time is left at its current value, and the output says so), and prints
+before/after error. The error is **in-sample**: hold some parts back to check.
+
+Holes are written `diameter x depth` separated by semicolons: `6.8x15;6.8x15;9x30`.
 
 ## Status
 
-Verified: the formulas against published examples, 23 unit tests
-(`python3 -m unittest tests.test_cutting`), and the real engine run locally in
-all three modes (`off` is byte-identical to before; `shadow` never changes a
-price; `on` applies and does not double-count tolerance).
+Verified (tests: `python -m unittest tests.test_cutting tests.test_calibration`,
+43 tests; and the real pricing engine run locally in every mode):
+
+- formulas reproduce published worked examples;
+- the fitter recovers known hidden parameters exactly from exact data, and
+  closely from noisy data;
+- `off` is byte-identical to before; `shadow` never changes a price; `on`
+  applies without double-counting tolerance; a bad config never prices.
 
 **Not verified: accuracy.** On synthetic parts the feature model estimates 2 to 8
 times *less* cutting time than the legacy model. That gap is unexplained, not
-proof that either is right. Likely contributors: the legacy model's face-count
-term (about a third of a housing's time) has no counterpart here, and this model
-has no per-feature toolpath overhead (entries, retracts, corner slow-downs) yet.
-Do not use `on` for real quotes until it has been compared with actual
-machining times.
+proof that either is right. Do not use `on` for real quotes until it has been
+compared with actual machining times.
 
-## To make it trustworthy
+### Known weakness: finishing swamps everything
 
-1. Time 10-20 real parts and compare: `FEATURE_CYCLE_MODEL=shadow` records both
-   estimates on every quote.
-2. Fit `toolpath_efficiency` and the cutting data against those times.
-3. Add per-feature overhead and recognise pockets, slots, bosses and turned
-   diameters from the B-rep (needs a runnable OpenCASCADE environment to test).
-4. Move machine specs (spindle power, max RPM, tool-change time) into the
-   machine rate catalog (needs a database migration).
+On the test parts, **finishing is 85-97% of the model's time**. The model
+finishes every square centimetre with a 10 mm cutter at a 25% stepover. A shop
+face-mills flat faces with a large cutter in a fraction of that time, and only
+curved faces need a small stepover. Two consequences:
+
+1. absolute times will be too long for prismatic parts until planar and
+   contoured area are priced differently;
+2. roughing efficiency cannot be fitted from ordinary parts (it is under 3% of the
+   time), which the fitter reports rather than hides.
+
+The fix needs the planar-versus-curved split of the surface area from the exact
+B-rep (`brep.py` already walks every planar face). Storing it needs a new
+database column, so it is deliberately not done yet.
+
+## Where AI and ML fit (and where they do not)
+
+| Approach | Needs | Verdict |
+|---|---|---|
+| **Calibrated physics** (this) | ~10 timed parts | Do first. Explainable, cheap, already built. |
+| **Residual ML**: a model (e.g. gradient boosting) predicting `actual / physics` from features | hundreds of timed jobs | Worth it later. With fewer, it overfits and gives confident wrong numbers. The physics model stays as the baseline and the explanation. |
+| **AI reading drawings**: a vision model proposes tolerances, finishes and notes | drawing samples, consent to send customer files to a model provider | Useful as *suggestions a person confirms*, feeding the deterministic model. A language model should never output the price. |
+| **Toolpath generation** (OpenCAMLib / FreeCAD CAM) for real path lengths | new dependencies; a runnable build environment | Replaces the efficiency knobs with measured path length. Worth it for freeform surfaces. Not needed for prismatic parts if planar/contoured area is split. |
+
+## References that would improve it most
+
+In order of value: (1) your own timed parts; (2) the tool-maker cutting-data
+tables by ISO material group (surface speed, feed per tooth, specific cutting
+force) from Sandvik Coromant or Kennametal, with edition and page; (3) the
+Machinery's Handbook unit-power tables and drilling/tapping data as a
+cross-check. Check each publisher's terms before embedding their figures in a
+commercial product, and keep the source PDFs out of the repository.
+
+## Remaining work
+
+- planar vs contoured area from the B-rep (needs OpenCASCADE to test and a migration);
+- pocket, slot, boss and turned-feature recognition (same);
+- machine specs per machine in the catalog (needs a migration);
+- a per-quote confidence range from the calibration error;
+- toolpath-length estimates (new dependencies).

@@ -31,11 +31,13 @@ already-measured features and returns a time breakdown.
 """
 from __future__ import annotations
 
+import json
 import math
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+import os
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-MODEL_VERSION = "feature-v0.1"
+MODEL_VERSION = "feature-v0.2"
 
 # ISO metric coarse pitches (mm): the standard pairing of nominal diameter and pitch.
 COARSE_PITCH_MM: Dict[str, float] = {
@@ -63,6 +65,8 @@ class CuttingData:
     fn_drill_per_mm: float  # drill feed as mm/rev per mm of drill diameter
     kc: float             # N/mm2, specific cutting force
     flutes: int           # typical end-mill flute count for the family
+    source: str = "built-in typical value"  # where the numbers came from (catalogue, page)
+    status: str = "unverified"              # "verified" only once checked against the source
 
 
 # Typical ranges only. See the module docstring: unvalidated for any one shop.
@@ -90,6 +94,9 @@ class MachineSpec:
     # calibration knob; fit it to actual machining times.
     toolpath_efficiency: float = 0.40
     finish_efficiency: float = 0.50
+    # Minutes of toolpath overhead per B-rep face (entries, retracts, corner
+    # slow-downs). 0 until fitted to real times; see calibration.py.
+    face_overhead_min: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -104,6 +111,7 @@ class PartFeatures:
     surface_area_cm2: float
     bbox_cm: Tuple[float, float, float]
     holes: Tuple[Hole, ...] = field(default_factory=tuple)
+    face_count: Optional[int] = None
 
 
 # --- Formulas ---------------------------------------------------------------
@@ -257,14 +265,19 @@ def _drill_seconds(cut: CuttingData, machine: MachineSpec, d: float, depth: floa
 # --- The estimate -----------------------------------------------------------
 
 def estimate_cycle(
-    features: PartFeatures, material_key: str, machine: Optional[MachineSpec] = None, tolerance_tier: str = "general"
+    features: PartFeatures,
+    material_key: str,
+    machine: Optional[MachineSpec] = None,
+    tolerance_tier: str = "general",
+    data: Optional[Mapping[str, CuttingData]] = None,
 ) -> Dict[str, Any]:
     """Cutting cycle time for one part (excluding setup handling), with a full breakdown."""
     machine = machine or MachineSpec()
     tier = tolerance_tier if tolerance_tier in TOLERANCE_FINISH_FACTOR else "general"
-    cut = CUTTING_DATA.get(material_key, CUTTING_DATA["steel"])
+    table = data if data is not None else CUTTING_DATA
+    cut = table.get(material_key) or table.get("steel") or CUTTING_DATA["steel"]
     assumptions: List[str] = []
-    if material_key not in CUTTING_DATA:
+    if material_key not in table:
         assumptions.append(f"Unknown material family '{material_key}': steel cutting data used.")
 
     bbox_cm = tuple(max(float(v), 0.0) for v in features.bbox_cm)
@@ -294,7 +307,8 @@ def estimate_cycle(
     tool_change_min = len(tools) * machine.tool_change_s / 60.0
 
     holes_min = holes_s / 60.0
-    total = rough_min + holes_min + finish_min + tool_change_min
+    overhead_min = machine.face_overhead_min * (features.face_count or 0)
+    total = rough_min + holes_min + finish_min + tool_change_min + overhead_min
     lines = [
         {"name": "Roughing", "minutes": round(rough_min, 4),
          "basis": f"{removal_cm3:.1f} cm3 at {rough['effective_cm3_min']:.1f} cm3/min "
@@ -304,6 +318,9 @@ def estimate_cycle(
          "basis": f"{finish_area_cm2:.1f} cm2 at {finish_rate:.1f} cm2/min, tolerance x{TOLERANCE_FINISH_FACTOR[tier]:g}"},
         {"name": "Tool changes", "minutes": round(tool_change_min, 4), "basis": f"{len(tools)} distinct tools"},
     ]
+    if overhead_min > 0:
+        lines.append({"name": "Feature overhead", "minutes": round(overhead_min, 4),
+                      "basis": f"{features.face_count} faces x {machine.face_overhead_min:g} min"})
     return {
         "model_version": MODEL_VERSION,
         "total_min": round(total, 4),
@@ -315,6 +332,108 @@ def estimate_cycle(
         "calibration": {
             "toolpath_efficiency": machine.toolpath_efficiency,
             "finish_efficiency": machine.finish_efficiency,
-            "data_status": "typical carbide starting values; not validated for this shop",
+            "face_overhead_min": machine.face_overhead_min,
+            "cutting_data_source": cut.source,
+            "cutting_data_status": cut.status,
         },
     }
+
+
+# --- Configuration from a cited file ----------------------------------------
+#
+# Cutting data and machine specs can be supplied as JSON, so catalogue values
+# (with their source and page) and calibrated efficiencies are data, not code.
+
+class ConfigError(ValueError):
+    """The model config file is missing, malformed or out of range."""
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    cutting_data: Mapping[str, CuttingData]
+    machine: MachineSpec
+    source: str = "built-in defaults"
+    provenance: Mapping[str, Any] = field(default_factory=dict)
+
+
+DEFAULT_CONFIG = ModelConfig(cutting_data=CUTTING_DATA, machine=MachineSpec())
+
+_CUT_NUMERIC = ("vc_rough", "vc_finish", "fz_rough_per_mm", "vc_drill", "fn_drill_per_mm", "kc")
+_MACHINE_RANGES = {
+    "spindle_kw": (0.5, 200.0),
+    "drive_efficiency": (0.2, 1.0),
+    "max_rpm": (500.0, 60000.0),
+    "rapid_mm_min": (1000.0, 100000.0),
+    "tool_change_s": (0.5, 120.0),
+    "toolpath_efficiency": (0.02, 1.0),
+    "finish_efficiency": (0.02, 1.0),
+    "face_overhead_min": (0.0, 5.0),
+}
+
+
+def parse_config(raw: Mapping[str, Any], source: str = "inline") -> ModelConfig:
+    """Validate a config mapping. Unspecified machine fields keep their defaults;
+    cutting data given for a material replaces the built-in entry for it."""
+    if not isinstance(raw, Mapping):
+        raise ConfigError("config must be a JSON object")
+    machine_raw = raw.get("machine") or {}
+    unknown = set(machine_raw) - set(_MACHINE_RANGES)
+    if unknown:
+        raise ConfigError(f"unknown machine field(s): {sorted(unknown)}")
+    values: Dict[str, float] = {}
+    for name, (lo, hi) in _MACHINE_RANGES.items():
+        if name in machine_raw:
+            v = machine_raw[name]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (lo <= v <= hi):
+                raise ConfigError(f"machine.{name} must be a number between {lo:g} and {hi:g}, got {v!r}")
+            values[name] = float(v)
+    machine = replace(DEFAULT_CONFIG.machine, **values)
+
+    table: Dict[str, CuttingData] = dict(CUTTING_DATA)
+    for key, entry in (raw.get("cutting_data") or {}).items():
+        if not isinstance(entry, Mapping):
+            raise ConfigError(f"cutting_data.{key} must be an object")
+        for n in _CUT_NUMERIC:
+            v = entry.get(n)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+                raise ConfigError(f"cutting_data.{key}.{n} must be a positive number, got {v!r}")
+        flutes = entry.get("flutes", 3)
+        if isinstance(flutes, bool) or not isinstance(flutes, int) or not 1 <= flutes <= 12:
+            raise ConfigError(f"cutting_data.{key}.flutes must be an integer from 1 to 12")
+        status = str(entry.get("status", "unverified"))
+        if status not in ("verified", "unverified"):
+            raise ConfigError(f"cutting_data.{key}.status must be 'verified' or 'unverified'")
+        table[key] = CuttingData(
+            key=key, flutes=flutes, source=str(entry.get("source", "unspecified")), status=status,
+            **{n: float(entry[n]) for n in _CUT_NUMERIC},
+        )
+    return ModelConfig(cutting_data=table, machine=machine, source=source, provenance=dict(raw.get("provenance") or {}))
+
+
+_CONFIG_CACHE: Dict[Tuple[str, float], ModelConfig] = {}
+
+
+def get_config(path: Optional[str]) -> ModelConfig:
+    """Load (and cache by modification time) the config file, or the defaults if no path.
+
+    A bad file raises ConfigError rather than silently falling back: a typo in a
+    calibrated value should be loud, not quietly priced with defaults.
+    """
+    if not path:
+        return DEFAULT_CONFIG
+    try:
+        stamp = os.path.getmtime(path)
+    except OSError as exc:
+        raise ConfigError(f"cannot read model config {path!r}: {exc}") from exc
+    cached = _CONFIG_CACHE.get((path, stamp))
+    if cached is not None:
+        return cached
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot parse model config {path!r}: {exc}") from exc
+    cfg = parse_config(raw, source=path)
+    _CONFIG_CACHE.clear()
+    _CONFIG_CACHE[(path, stamp)] = cfg
+    return cfg

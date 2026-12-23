@@ -191,6 +191,11 @@ class Settings(BaseSettings):
     # It runs on unvalidated starting cutting data, so use shadow to compare
     # against real machining times before ever switching to on.
     FEATURE_CYCLE_MODEL: str = "off"
+    # Optional JSON file with cited cutting data and calibrated machine values
+    # (see docs/CUTTING_MODEL.md and backend/data/cutting_model.example.json).
+    # A bad file is reported in the price details and logged; it never silently
+    # falls back to defaults.
+    FEATURE_MODEL_CONFIG: str = ""
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.

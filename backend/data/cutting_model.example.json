@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "provenance": {
+    "note": "EXAMPLE. Copy this file, replace each value with the figure from your tooling catalogue, and fill in 'source' (catalogue, edition, page) and set 'status' to 'verified' only once you have checked it against that source."
+  },
+  "machine": {
+    "spindle_kw": 7.5,
+    "drive_efficiency": 0.8,
+    "max_rpm": 8000,
+    "rapid_mm_min": 24000,
+    "tool_change_s": 6,
+    "toolpath_efficiency": 0.4,
+    "finish_efficiency": 0.5,
+    "face_overhead_min": 0.0
+  },
+  "cutting_data": {
+    "aluminum": {
+      "vc_rough": 300,
+      "vc_finish": 400,
+      "fz_rough_per_mm": 0.012,
+      "vc_drill": 120,
+      "fn_drill_per_mm": 0.025,
+      "kc": 700,
+      "flutes": 3,
+      "source": "EXAMPLE: built-in typical value. Replace with '<catalogue>, <edition>, p.<n>, ISO group N'.",
+      "status": "unverified"
+    }
+  }
+}

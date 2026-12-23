@@ -75,9 +75,10 @@ htmlcov/
 # The suites still exist on disk; run them with:  cd backend && python -m pytest
 Test files/
 # Suites stay out of the repo, except the cutting-model tests: they pin the model to
-# published worked examples and run in CI (python -m unittest tests.test_cutting).
+# published worked examples and run in CI (python -m unittest tests.test_cutting tests.test_calibration).
 backend/tests/*
 !backend/tests/__init__.py
 !backend/tests/test_cutting.py
+!backend/tests/test_calibration.py
 backend/pytest.ini
 test_*.stl
