@@ -83,6 +83,7 @@ class FitResult:
     rows: Tuple[Dict[str, Any], ...]
     notes: Tuple[str, ...]
     config: ModelConfig
+    loo: Optional[Dict[str, float]] = None  # leave-one-out (out-of-sample) error, when enough parts
 
 
 # --- Reading samples ---------------------------------------------------------
@@ -206,7 +207,27 @@ def _predict(samples: Sequence[Sample], config: ModelConfig) -> List[float]:
     ]
 
 
-def fit(samples: Sequence[Sample], base: ModelConfig = DEFAULT_CONFIG) -> FitResult:
+def _leave_one_out(samples: Sequence[Sample], base: ModelConfig) -> Optional[Dict[str, float]]:
+    """Refit without each part in turn and predict it: an honest out-of-sample error.
+
+    Needs one more part than the fit does; otherwise there is nothing to hold back.
+    """
+    if len(samples) < MIN_SAMPLES + 1:
+        return None
+    errors: List[float] = []
+    for i, held in enumerate(samples):
+        rest = [s for j, s in enumerate(samples) if j != i]
+        cfg = fit(rest, base, _check=False).config
+        pred = _predict([held], cfg)[0]
+        errors.append(abs(pred - held.actual_min) / held.actual_min)
+    errors.sort()
+    n = len(errors)
+    p80 = errors[min(n - 1, int(math.ceil(0.8 * n)) - 1)]
+    return {"n": n, "median_abs_error_pct": round(100.0 * errors[n // 2], 1),
+            "p80_abs_error_pct": round(100.0 * p80, 1), "max_abs_error_pct": round(100.0 * errors[-1], 1)}
+
+
+def fit(samples: Sequence[Sample], base: ModelConfig = DEFAULT_CONFIG, _check: bool = True) -> FitResult:
     if len(samples) < MIN_SAMPLES:
         raise CalibrationError(f"need at least {MIN_SAMPLES} timed parts to fit three parameters; got {len(samples)}")
     actual = [s.actual_min for s in samples]
@@ -271,8 +292,12 @@ def fit(samples: Sequence[Sample], base: ModelConfig = DEFAULT_CONFIG) -> FitRes
          "after_ratio": round(a / s.actual_min, 2)}
         for s, b, a in zip(samples, before_pred, after_pred)
     )
+    loo = _leave_one_out(samples, base) if _check else None
+    if _check and loo is None:
+        notes.append(f"Fewer than {MIN_SAMPLES + 1} parts: no out-of-sample error can be measured, so "
+                     "no confidence range is written.")
     return FitResult(machine.toolpath_efficiency, machine.finish_efficiency, machine.face_overhead_min,
-                     fitted, before, after, rows, tuple(notes), result_cfg)
+                     fitted, before, after, rows, tuple(notes), result_cfg, loo)
 
 
 def to_config_json(result: FitResult, n_samples: int, base: ModelConfig = DEFAULT_CONFIG) -> Dict[str, Any]:
@@ -298,6 +323,14 @@ def to_config_json(result: FitResult, n_samples: int, base: ModelConfig = DEFAUL
             "flat_stepover_ratio": m.flat_stepover_ratio, "curved_stepover_ratio": m.curved_stepover_ratio,
         },
     }
+    if result.loo:
+        out["confidence"] = {
+            "band_pct": max(1.0, result.loo["p80_abs_error_pct"]),
+            "n_samples": n_samples,
+            "basis": f"leave-one-out p80 absolute error over {int(result.loo['n'])} parts",
+            "median_abs_error_pct": result.loo["median_abs_error_pct"],
+            "max_abs_error_pct": result.loo["max_abs_error_pct"],
+        }
     if base.source != DEFAULT_CONFIG.source:
         out["cutting_data"] = {
             k: {"vc_rough": v.vc_rough, "vc_finish": v.vc_finish, "fz_rough_per_mm": v.fz_rough_per_mm,
