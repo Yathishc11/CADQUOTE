@@ -182,6 +182,15 @@ class Settings(BaseSettings):
 
     # Transport / hosting
     FORCE_HTTPS: bool = False  # redirect http -> https at the app layer
+
+    # Feature-based cycle-time model (services/cutting.py).
+    #   off    - legacy blended-rate model only (default)
+    #   shadow - also compute the feature model and report it in the price
+    #            details beside the legacy figure; the price is NOT changed
+    #   on     - price machining time from the feature model (milling only)
+    # It runs on unvalidated starting cutting data, so use shadow to compare
+    # against real machining times before ever switching to on.
+    FEATURE_CYCLE_MODEL: str = "off"
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.
