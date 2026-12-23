@@ -9,6 +9,7 @@ estimate behaves like machining: more depth costs more, a tighter tolerance neve
 makes a part faster, a weaker spindle never removes material faster.
 """
 import math
+import os
 import unittest
 
 from app.services import cutting as c
@@ -155,6 +156,77 @@ class EstimateTests(unittest.TestCase):
         al = c.estimate_cycle(self.L_BRACKET, "aluminum")["total_min"]
         ti = c.estimate_cycle(self.L_BRACKET, "titanium")["total_min"]
         self.assertGreater(ti, al)
+
+
+class ChipThicknessForceTests(unittest.TestCase):
+    def _cut(self, **kw):
+        base = dict(key="x", vc_rough=150, vc_finish=180, fz_rough_per_mm=0.0067,
+                    vc_drill=100, fn_drill_per_mm=0.015, kc=1700, flutes=4)
+        base.update(kw)
+        return c.CuttingData(**base)
+
+    def test_thin_chips_raise_the_working_force_above_kc1(self):
+        cut = self._cut(kc1=1700, mc=0.25)
+        kc, basis = c.operating_kc(cut, 0.05)
+        self.assertAlmostEqual(kc, 1700 * 0.05 ** -0.25, places=6)
+        self.assertGreater(kc, 1700)
+        self.assertIn("kc1", basis)
+
+    def test_force_equals_kc1_at_one_mm_chip(self):
+        kc, _ = c.operating_kc(self._cut(kc1=1700, mc=0.25), 1.0)
+        self.assertAlmostEqual(kc, 1700.0)
+
+    def test_missing_mc_falls_back_to_fixed_kc(self):
+        kc, basis = c.operating_kc(self._cut(kc=700), 0.05)
+        self.assertEqual(kc, 700.0)
+        self.assertIn("fixed kc", basis)
+
+    def test_mean_chip_thickness_formula(self):
+        self.assertAlmostEqual(c.mean_chip_thickness_mm(0.1, 0.25), 0.05)
+
+    def test_power_limited_rate_falls_when_force_model_is_on(self):
+        machine = c.MachineSpec(spindle_kw=1.0)  # low power so power is the limit
+        plain = c.roughing_rate(self._cut(), machine, 10.0)
+        with_mc = c.roughing_rate(self._cut(kc1=1700, mc=0.25), machine, 10.0)
+        self.assertLess(with_mc["power_limited_cm3_min"], plain["power_limited_cm3_min"])
+        self.assertGreater(with_mc["kc_n_mm2"], 1700)
+
+    def test_config_requires_kc1_and_mc_together(self):
+        entry = dict(vc_rough=150, vc_finish=180, fz_rough_per_mm=0.0067, vc_drill=100,
+                     fn_drill_per_mm=0.015, kc=1700, flutes=4)
+        for extra in ({"kc1": 1700}, {"mc": 0.25}, {"kc1": 1700, "mc": 1.5}, {"kc1": -1, "mc": 0.25}):
+            with self.assertRaises(c.ConfigError):
+                c.parse_config({"cutting_data": {"steel": {**entry, **extra}}})
+        ok = c.parse_config({"cutting_data": {"steel": {**entry, "kc1": 1700, "mc": 0.25}}})
+        self.assertEqual(ok.cutting_data["steel"].mc, 0.25)
+
+
+class ManufacturerResearchFileTests(unittest.TestCase):
+    """The cited data file ships with the repo; it must always parse and stay honest."""
+
+    PATH = os.path.join(os.path.dirname(__file__), "..", "data", "cutting_model.manufacturer_research.json")
+
+    def test_file_parses_and_is_not_claimed_verified(self):
+        cfg = c.get_config(self.PATH)
+        for key in ("aluminum", "steel", "stainless", "titanium"):
+            self.assertEqual(cfg.cutting_data[key].status, "unverified")
+            self.assertTrue(cfg.cutting_data[key].source)
+
+    def test_wrought_aluminium_has_no_invented_mc(self):
+        al = c.get_config(self.PATH).cutting_data["aluminum"]
+        self.assertIsNone(al.mc)
+        self.assertIsNone(al.kc1)
+
+    def test_other_materials_keep_built_in_data(self):
+        cfg = c.get_config(self.PATH)
+        self.assertEqual(cfg.cutting_data["brass"], c.CUTTING_DATA["brass"])
+
+    def test_estimates_are_finite_for_every_material(self):
+        cfg = c.get_config(self.PATH)
+        part = c.PartFeatures(40.0, 120.0, (6.0, 5.0, 4.0), (c.Hole(6.0, 12.0),), 30)
+        for key in cfg.cutting_data:
+            r = c.estimate_cycle(part, key, cfg.machine, data=cfg.cutting_data)
+            self.assertTrue(math.isfinite(r["total_min"]) and r["total_min"] > 0, key)
 
 
 if __name__ == "__main__":

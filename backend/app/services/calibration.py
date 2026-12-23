@@ -300,7 +300,8 @@ def to_config_json(result: FitResult, n_samples: int, base: ModelConfig = DEFAUL
         out["cutting_data"] = {
             k: {"vc_rough": v.vc_rough, "vc_finish": v.vc_finish, "fz_rough_per_mm": v.fz_rough_per_mm,
                 "vc_drill": v.vc_drill, "fn_drill_per_mm": v.fn_drill_per_mm, "kc": v.kc, "flutes": v.flutes,
-                "source": v.source, "status": v.status}
+                "source": v.source, "status": v.status,
+                **({"kc1": v.kc1, "mc": v.mc} if v.kc1 is not None and v.mc is not None else {})}
             for k, v in base.cutting_data.items()
         }
     return out
