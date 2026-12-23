@@ -165,6 +165,31 @@ sets cutting time, not programming time; programming follows the number of opera
 The operation count is now reported in `details.cam_programming.feature_operation_count` so it can be
 fitted to real programming hours. It does not change the price yet.
 
+## Tolerance, per feature (and what "tight" means)
+
+Part tiers are the labels customers see: **General +/-0.10 mm, Precision +/-0.05 mm, Tight +/-0.01 mm**.
+Inside the feature model a tolerance is a number (+/-, mm), set per feature:
+
+* **Holes** choose their process from the tolerance band (2 x +/-) against ISO 286-1 grades at the
+  hole's diameter: band at or above IT11 -> drilled; IT7 to IT11 -> reamed; IT6 to IT7 -> finish
+  bored; tighter than IT6 -> priced as boring and flagged "needs grinding/honing/jig boring". So +/-0.01
+  on a Ø8 hole is reamed (IT7 = 15 um, band 20 um), not bored; on a Ø25 hole the same tolerance needs
+  boring (IT7 = 21 um > 20 um). A hole may carry its own `tolerance_mm`, or tier, or inherit the part's.
+* **Milled dimensions** carry an area and a +/-: factor 1.0 at +/-0.10 or looser, 1.35 from +/-0.03 to
+  +/-0.10, 2.0 below that; tighter than +/-0.01 is flagged. Only that area is slowed.
+* **Scope.** With no per-feature tolerances the part tier applies to every feature (as before). Once any
+  confirmed hole or dimension tolerance is supplied, the scope becomes "feature": features without their
+  own tolerance are priced as general, so the list must include every toleranced feature.
+* ISO 286 values were typed from the standard, not checked against a licensed copy. The milling factors
+  are judgement. Inspection effort and lead-time still follow the part tier (not yet per feature).
+
+## Surface roughness (Ra)
+
+Ra 3.2 um (standard machined) is the baseline and costs nothing extra; coarser costs nothing less.
+Finer Ra: curved area stepover scales by sqrt(Ra / 3.2) (cusp geometry), so Ra 1.6 is x0.71 and Ra 0.8
+is x0.50 of the default stepover; flat area takes a x1.15 time multiplier at Ra 1.6 or finer and x1.5 at Ra 0.8
+or finer (judgement). Below about Ra 0.8 grinding or polishing is usually needed; that is not yet flagged.
+
 ## Calibrating from real machining times
 
 The app already records predicted costing per quote and lets you enter the actual

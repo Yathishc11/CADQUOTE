@@ -92,8 +92,8 @@ class HoleTests(unittest.TestCase):
         g = self.hole(8.0, 16.0, "general")["seconds"]
         p = self.hole(8.0, 16.0, "precision")["seconds"]
         t = self.hole(8.0, 16.0, "tight")["seconds"]
-        self.assertLess(g, p)
-        self.assertLess(p, t)
+        self.assertLessEqual(g, p)  # +/-0.05 on a drilled Ø8 is still inside what a drill holds (IT11)
+        self.assertLess(p, t)       # +/-0.01 needs a reamer
 
     def test_unknown_depth_is_flagged_and_assumed(self):
         r = c.hole_operations(self.cut, self.m, c.Hole(6.0, None), "general", self.rate, self.fin)

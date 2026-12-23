@@ -54,6 +54,58 @@ POCKET_CUTTERS_MM: Tuple[float, ...] = (3.0, 4.0) + STANDARD_CUTTERS_MM
 # tolerance, so (unlike the legacy single multiplier) it is not slowed.
 TOLERANCE_FINISH_FACTOR = {"general": 1.0, "precision": 1.35, "tight": 2.0}
 
+# What a part-level tier means as a symmetric +/- tolerance (mm); the labels the pricing
+# engine shows customers: General +/-0.10, Precision +/-0.05, Tight +/-0.01.
+TIER_PLUS_MINUS_MM = {"general": 0.10, "precision": 0.05, "tight": 0.01}
+
+# ISO 286-1 tolerance widths (micrometres) for nominal-size ranges up to these diameters (mm).
+# Typed from the standard's tables, NOT checked against a licensed copy: verify before relying on them.
+_IT_RANGE_MAX_MM = (3, 6, 10, 18, 30, 50, 80, 120, 180)
+_IT_UM = {
+    6: (6, 8, 9, 11, 13, 16, 19, 22, 25),
+    7: (10, 12, 15, 18, 21, 25, 30, 35, 40),
+    11: (60, 75, 90, 110, 130, 160, 190, 220, 250),
+}
+
+
+def iso_it_um(diameter_mm: float, grade: int) -> float:
+    """ISO 286-1 tolerance width (um) for an IT grade (6, 7 or 11) at this nominal diameter."""
+    for i, upper in enumerate(_IT_RANGE_MAX_MM):
+        if diameter_mm <= upper:
+            return float(_IT_UM[grade][i])
+    return float(_IT_UM[grade][-1])
+
+
+def hole_process(diameter_mm: float, plus_minus_mm: float) -> str:
+    """The cheapest process that holds a hole's tolerance band (2 x +/-).
+
+    drill      band at or above IT11 (a good carbide drill holds this)
+    ream       IT7 up to IT11 (a reamer holds H7; most 'tight' holes are this)
+    bore       IT6 up to IT7 (fine boring)
+    secondary  tighter than IT6: needs grinding, honing or jig boring; priced as boring and flagged
+    """
+    band_um = 2.0 * plus_minus_mm * 1000.0
+    if band_um >= iso_it_um(diameter_mm, 11):
+        return "drill"
+    if band_um >= iso_it_um(diameter_mm, 7):
+        return "ream"
+    if band_um >= iso_it_um(diameter_mm, 6):
+        return "bore"
+    return "secondary"
+
+
+def surface_tolerance_factor(plus_minus_mm: float) -> float:
+    """Finishing-time multiplier for a milled dimension, by its +/- tolerance (mm).
+
+    Matches the part tiers: +/-0.10 -> 1.0, +/-0.05 -> 1.35, +/-0.01 -> 2.0. Judgement,
+    to be replaced with fitted values; below +/-0.01 it stays 2.0 and the dimension is flagged.
+    """
+    if plus_minus_mm >= 0.10:
+        return 1.0
+    if plus_minus_mm >= 0.03:
+        return 1.35
+    return 2.0
+
 
 @dataclass(frozen=True)
 class CuttingData:
@@ -118,7 +170,17 @@ class Hole:
     depth_mm: Optional[float] = None  # None when unknown (e.g. STL): assumed 2 x diameter
     # Per-feature requirements (customer, estimator or a CONFIRMED drawing read).
     tolerance_tier: Optional[str] = None  # overrides the part tier for this hole only
+    tolerance_mm: Optional[float] = None  # this hole's own +/- tolerance; wins over the tier
     thread: Optional[str] = None          # e.g. "M6": tap this thread even if the size is not a tap drill
+
+
+@dataclass(frozen=True)
+class Dimension:
+    """A milled dimension with its own tolerance: the area it governs and its +/- (mm)."""
+
+    area_cm2: float
+    tolerance_mm: float
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -146,6 +208,10 @@ class PartFeatures:
     # Required surface roughness Ra in micrometres, if specified. Finer than the
     # default finishing leaves slows finishing (see ``_finish_requirement``).
     surface_roughness_ra_um: Optional[float] = None
+    dimensions: Tuple[Dimension, ...] = field(default_factory=tuple)
+    # "part": the part tier applies to every feature without its own tolerance.
+    # "feature": a person gave tolerances per feature, so the rest are general.
+    tolerance_scope: str = "part"
 
 
 # --- Formulas ---------------------------------------------------------------
@@ -249,21 +315,23 @@ def pocket_cutter_mm(pocket: Pocket, fallback_mm: float) -> float:
 # Engineering judgement, NOT measured: finer finishes need slower passes. Replace
 # with fitted values once timed parts with a roughness requirement exist.
 RA_FLAT_PENALTY = ((0.8, 1.5), (1.6, 1.15))  # (Ra <= um, time multiplier)
-RA_CUSP_FACTOR = 4.0                          # cusp height ~ 4 x Ra for a saw-tooth profile
+RA_BASELINE_UM = 3.2  # the standard machined finish; Ra at or above this costs nothing extra
 
 
 def _finish_requirement(ra_um: Optional[float], machine: MachineSpec, cutter_mm: float) -> Dict[str, float]:
     """How a roughness requirement changes flat and curved finishing.
 
-    Curved: the stepover is set by cusp height h = s^2 / (8 R) for a ball of radius R,
-    so s = sqrt(8 R h) with h = 4 x Ra. It can only reduce the default stepover.
-    Flat: a time multiplier from ``RA_FLAT_PENALTY``.
+    Curved: cusp height h = s^2 / (8 R), so stepover s grows as the square root of the
+    allowed Ra. The default stepover is taken to give the baseline Ra 3.2 um, so a finer Ra
+    scales it by sqrt(Ra / 3.2): Ra 1.6 -> x0.71, Ra 0.8 -> x0.50, Ra 0.4 -> x0.35.
+    Ra at or above 3.2 changes nothing.
+    Flat: a time multiplier from ``RA_FLAT_PENALTY`` (Ra 0.8 or finer x1.5, up to 1.6 x1.15).
     """
     curved_ratio = machine.curved_stepover_ratio
     flat_mult = 1.0
     if ra_um and ra_um > 0:
-        h_mm = RA_CUSP_FACTOR * ra_um / 1000.0
-        curved_ratio = min(curved_ratio, math.sqrt(8.0 * (cutter_mm / 2.0) * h_mm) / cutter_mm)
+        if ra_um < RA_BASELINE_UM:
+            curved_ratio = curved_ratio * math.sqrt(ra_um / RA_BASELINE_UM)
         for limit, mult in RA_FLAT_PENALTY:
             if ra_um <= limit:
                 flat_mult = mult
@@ -284,10 +352,20 @@ def _thread_for(diameter_mm: float) -> Optional[str]:
 def hole_operations(
     cut: CuttingData, machine: MachineSpec, hole: Hole, tolerance_tier: str, rough_mrr: float, finish_rate: float
 ) -> Dict[str, Any]:
-    """Time every operation a hole needs: spot, drill (with pecking), tap/ream/bore."""
+    """Time every operation a hole needs: spot, drill (with pecking), tap/ream/bore.
+
+    The finishing operation follows the hole's own tolerance: its +/- value if given, else
+    its tier, else the part tier (``tolerance_tier``). A +/-0.01 hole at Ø8 is reamed (IT7),
+    not bored; boring is added only when the band is tighter than a reamer holds.
+    """
     d = hole.diameter_mm
-    if hole.tolerance_tier in TOLERANCE_FINISH_FACTOR:
-        tolerance_tier = hole.tolerance_tier  # this hole's own requirement wins
+    if hole.tolerance_mm is not None and hole.tolerance_mm > 0:
+        pm = float(hole.tolerance_mm)
+    elif hole.tolerance_tier in TIER_PLUS_MINUS_MM:
+        pm = TIER_PLUS_MINUS_MM[hole.tolerance_tier]
+    else:
+        pm = TIER_PLUS_MINUS_MM.get(tolerance_tier, TIER_PLUS_MINUS_MM["general"])
+    process = hole_process(d, pm)
     assumed_depth = hole.depth_mm is None or hole.depth_mm <= 0
     depth = 2.0 * d if assumed_depth else float(hole.depth_mm)
     ops: List[Dict[str, Any]] = []
@@ -311,7 +389,7 @@ def hole_operations(
         remainder_cm3 = math.pi / 4.0 * (d**2 - 16.0**2) * depth / 1000.0
         add("interpolate bore", remainder_cm3 / max(rough_mrr, 0.1) * 60.0, ("end mill", 10.0, ""))
         wall_cm2 = math.pi * d * depth / 100.0
-        factor = TOLERANCE_FINISH_FACTOR.get(tolerance_tier, 1.0)
+        factor = {"drill": 1.0, "ream": 1.35}.get(process, 2.0)
         add("finish bore wall", wall_cm2 / max(finish_rate, 0.1) * 60.0 * factor, ("end mill", 10.0, ""))
         tools.add("end mill (interpolation)")
     else:
@@ -332,13 +410,14 @@ def hole_operations(
             thread_depth = min(depth, 2.0 * nominal)
             add(f"tap {thread}", 2.0 * thread_depth / (tap_rpm * pitch) * 60.0 + 1.0, ("tap", nominal, thread))
             tools.add(f"tap {thread}")
-        elif 3.0 <= d <= 20.0 and tolerance_tier in ("precision", "tight"):
+        elif 3.0 <= d <= 20.0 and process != "drill":
             ream_rpm = rpm_for_surface_speed(0.5 * cut.vc_drill, d, machine.max_rpm)
             ream_feed = 2.0 * min(max(cut.fn_drill_per_mm * d, 0.015), 0.40) * ream_rpm
             ream = (depth + 0.3 * d) / ream_feed * 60.0 + 2.0
-            add("ream", ream, ("reamer", d, ""))
-            tools.add(f"reamer Ø{d:g}")
-            if tolerance_tier == "tight":
+            if process == "ream":
+                add("ream", ream, ("reamer", d, ""))
+                tools.add(f"reamer Ø{d:g}")
+            else:  # bore, or secondary (priced as boring, flagged below)
                 add("finish bore", ream * 1.0 + 4.0, ("boring bar", d, ""))
                 tools.add("boring bar")
 
@@ -352,6 +431,9 @@ def hole_operations(
         "tool_seconds": [{"kind": k, "diameter_mm": dm, "thread": th, "seconds": round(sec, 2)}
                          for (k, dm, th), sec in uses.items()],
         "tolerance_tier": tolerance_tier,
+        "tolerance_pm_mm": pm,
+        "process": process,
+        "needs_secondary": process == "secondary",
     }
 
 
@@ -383,7 +465,9 @@ def estimate_cycle(
 ) -> Dict[str, Any]:
     """Cutting cycle time for one part (excluding setup handling), with a full breakdown."""
     machine = machine or MachineSpec()
-    tier = tolerance_tier if tolerance_tier in TOLERANCE_FINISH_FACTOR else "general"
+    part_tier = tolerance_tier if tolerance_tier in TOLERANCE_FINISH_FACTOR else "general"
+    # With tolerances given per feature, the part tier no longer applies to the rest.
+    tier = part_tier if features.tolerance_scope == "part" else "general"
     table = data if data is not None else CUTTING_DATA
     cut = table.get(material_key) or table.get("steel") or CUTTING_DATA["steel"]
     assumptions: List[str] = []
@@ -411,6 +495,36 @@ def estimate_cycle(
     removal_cm3 = max(box_cm3 - features.volume_cm3 - hole_volume_cm3, 0.0)
     finish_area_cm2 = max(features.surface_area_cm2 - hole_wall_cm2, 0.0)
     planar_left = None if features.planar_area_cm2 is None else max(features.planar_area_cm2, 0.0)
+    if features.tolerance_scope == "feature":
+        assumptions.append("Tolerances were given per feature: features without one are priced at general tolerance, "
+                           "not at the part tier.")
+    for r in hole_reports:
+        if r["needs_secondary"]:
+            assumptions.append(f"Hole Ø{r['diameter_mm']:g} +/-{r['tolerance_pm_mm']:g} mm is tighter than boring holds "
+                               "(IT6): needs grinding, honing or jig boring. Priced as boring only.")
+
+    # Dimensions with their own tolerance: their area is finished at that tolerance's
+    # factor, separately from the rest of the surface.
+    dimension_reports: List[Dict[str, Any]] = []
+    dimension_finish_min = 0.0
+    for dm in features.dimensions:
+        if dm.area_cm2 <= 0 or dm.tolerance_mm <= 0:
+            continue
+        area = min(dm.area_cm2, finish_area_cm2)
+        use_flat = planar_left is not None and planar_left > 0
+        rate = flat_rate if use_flat else finish_rate
+        factor = surface_tolerance_factor(dm.tolerance_mm)
+        minutes = area / max(rate, 0.1) * factor
+        dimension_finish_min += minutes
+        finish_area_cm2 -= area
+        if planar_left is not None:
+            planar_left = max(planar_left - area, 0.0)
+        dimension_reports.append({"label": dm.label, "area_cm2": round(area, 3), "tolerance_pm_mm": dm.tolerance_mm,
+                                  "factor": factor, "minutes": round(minutes, 4),
+                                  "needs_secondary": dm.tolerance_mm < 0.01})
+        if dm.tolerance_mm < 0.01:
+            assumptions.append(f"Dimension '{dm.label or 'unnamed'}' +/-{dm.tolerance_mm:g} mm is tighter than milling "
+                               "holds reliably: may need grinding. Priced at the tightest milling factor only.")
 
     # Pockets: removed and finished with the cutter their corner radius allows,
     # then taken out of the general roughing volume and finishing area.
@@ -457,13 +571,13 @@ def estimate_cycle(
         flat_cm2 = min(planar_left, finish_area_cm2)
     curved_cm2 = finish_area_cm2 - flat_cm2
     general_finish_min = (flat_cm2 / max(flat_rate, 0.1) + curved_cm2 / max(finish_rate, 0.1)) * tol_factor
-    finish_min = general_finish_min + pocket_finish_min
+    finish_min = general_finish_min + pocket_finish_min + dimension_finish_min
     if features.surface_roughness_ra_um:
         assumptions.append(f"Ra {features.surface_roughness_ra_um:g} um requirement applied to finishing "
                            "(cusp-height stepover on curved area; judgement multiplier on flat area).")
 
     tool_min[("end mill", cutter, "")] = tool_min.get(("end mill", cutter, ""), 0.0) + rough_min
-    tool_min[("end mill", 10.0, "")] = tool_min.get(("end mill", 10.0, ""), 0.0) + general_finish_min
+    tool_min[("end mill", 10.0, "")] = tool_min.get(("end mill", 10.0, ""), 0.0) + general_finish_min + dimension_finish_min
     for r in hole_reports:
         for u in r["tool_seconds"]:
             key = (u["kind"], u["diameter_mm"], u["thread"])
@@ -505,6 +619,7 @@ def estimate_cycle(
         "tool_uses": tool_uses,
         "holes": hole_reports,
         "pockets": pocket_reports,
+        "dimensions": dimension_reports,
         "roughing": {k: round(v, 3) if isinstance(v, float) else v for k, v in rough.items()},
         "assumptions": assumptions,
         "calibration": {
