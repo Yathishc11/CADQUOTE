@@ -330,5 +330,34 @@ class ToleranceByFeatureTests(unittest.TestCase):
         self.assertAlmostEqual(r08 / m.curved_stepover_ratio, 0.5, places=6)
 
 
+class InspectionBurdenTests(unittest.TestCase):
+    def test_no_toleranced_features_means_no_uplift(self):
+        b = c.feature_tolerance_burden({})
+        self.assertEqual((b["inspection_multiplier"], b["lead_time_add_days"]), (1.0, 0.0))
+
+    def test_one_feature_is_a_share_of_the_whole_part_uplift(self):
+        b = c.feature_tolerance_burden({"tight": 1})
+        self.assertAlmostEqual(b["inspection_multiplier"], 1.0 + 1.5 / 8)
+        self.assertAlmostEqual(b["lead_time_add_days"], 1.5 / 8)
+
+    def test_many_features_reach_but_never_exceed_the_whole_part_figure(self):
+        self.assertAlmostEqual(c.feature_tolerance_burden({"tight": 8})["inspection_multiplier"], 2.5)
+        self.assertAlmostEqual(c.feature_tolerance_burden({"tight": 50, "precision": 50})["inspection_multiplier"], 2.5)
+        self.assertAlmostEqual(c.feature_tolerance_burden({"tight": 50, "precision": 50})["lead_time_add_days"], 1.5)
+
+    def test_more_or_tighter_features_never_cost_less(self):
+        vals = [c.feature_tolerance_burden(k)["inspection_multiplier"]
+                for k in ({}, {"precision": 1}, {"precision": 3}, {"precision": 3, "tight": 1}, {"tight": 6})]
+        self.assertEqual(vals, sorted(vals))
+
+    def test_classes_count_reamed_holes_as_precision_and_bored_as_tight(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0),
+                              (c.Hole(8.0, 16.0, tolerance_mm=0.01), c.Hole(25.0, 16.0, tolerance_mm=0.01), c.Hole(6.0, 12.0)),
+                              40, 200.0, tolerance_scope="feature")
+        r = total(part)
+        self.assertEqual(r["tolerance_classes"], {"precision": 1, "tight": 1})
+        self.assertEqual(r["tolerance_scope"], "feature")
+
+
 if __name__ == "__main__":
     unittest.main()
