@@ -245,5 +245,90 @@ class ConfidenceTests(unittest.TestCase):
         self.assertNotIn("confidence", cal.to_config_json(res, len(samples), base))
 
 
+class ToleranceByFeatureTests(unittest.TestCase):
+    def ops(self, d, **kw):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (c.Hole(d, 16.0, **kw),), 40, 200.0)
+        r = total(part, tier=kw.pop("part_tier", "general"))
+        return [o["op"] for o in r["holes"][0]["operations"]], r["holes"][0]
+
+    def test_iso_it_widths(self):
+        self.assertEqual(c.iso_it_um(8.0, 7), 15.0)    # IT7, 6-10 mm
+        self.assertEqual(c.iso_it_um(12.0, 11), 110.0) # IT11, 10-18 mm
+        self.assertEqual(c.iso_it_um(25.0, 6), 13.0)   # IT6, 18-30 mm
+
+    def test_process_follows_the_band(self):
+        self.assertEqual(c.hole_process(8.0, 0.10), "drill")
+        self.assertEqual(c.hole_process(8.0, 0.05), "drill")
+        self.assertEqual(c.hole_process(8.0, 0.01), "ream")      # +/-0.01 on Ø8 is a reamed H7-class hole
+        self.assertEqual(c.hole_process(8.0, 0.005), "bore")     # band 10 um is IT6 at Ø8
+        self.assertEqual(c.hole_process(8.0, 0.002), "secondary")
+
+    def test_tight_part_tier_reams_a_small_hole_and_does_not_also_bore_it(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (c.Hole(8.0, 16.0),), 40, 200.0)
+        h = total(part, tier="tight")["holes"][0]
+        names = [o["op"] for o in h["operations"]]
+        self.assertEqual(h["process"], "ream")
+        self.assertIn("ream", names)
+        self.assertNotIn("finish bore", names)
+
+    def test_a_larger_hole_at_the_same_tolerance_needs_boring(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (c.Hole(25.0, 16.0),), 40, 200.0)
+        self.assertEqual(total(part, tier="tight")["holes"][0]["process"], "bore")
+
+    def test_each_hole_uses_its_own_tolerance(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0),
+                              (c.Hole(8.0, 16.0, tolerance_mm=0.10), c.Hole(8.0, 16.0, tolerance_mm=0.01)), 40, 200.0)
+        procs = [h["process"] for h in total(part)["holes"]]
+        self.assertEqual(procs, ["drill", "ream"])
+
+    def test_hole_tolerance_mm_beats_its_tier_and_the_part_tier(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (c.Hole(8.0, 16.0, "tight", 0.10),), 40, 200.0)
+        self.assertEqual(total(part, tier="tight")["holes"][0]["process"], "drill")
+
+    def test_feature_scope_stops_the_part_tier_scaling_other_features(self):
+        base = dict(volume_cm3=80.0, surface_area_cm2=300.0, bbox_cm=(10.0, 8.0, 4.0), face_count=40, planar_area_cm2=200.0)
+        part_scope = c.PartFeatures(holes=(c.Hole(8.0, 16.0),), **base)
+        feat_scope = c.PartFeatures(holes=(c.Hole(8.0, 16.0),), tolerance_scope="feature", **base)
+        fin = lambda r: next(l for l in r["lines"] if l["name"] == "Finishing")["minutes"]
+        self.assertAlmostEqual(fin(total(part_scope, tier="tight")) / fin(total(feat_scope, tier="tight")), 2.0, places=3)
+
+    def test_confirmed_hole_tolerance_switches_to_feature_scope(self):
+        base = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (c.Hole(8.0, 16.0),), 40, 200.0)
+        rep = apply_requirements(base, [{"type": "hole", "diameter_mm": 8.0, "tolerance_mm": 0.01, "confirmed": True}])
+        self.assertEqual(rep.features.tolerance_scope, "feature")
+        self.assertEqual(rep.features.holes[0].tolerance_mm, 0.01)
+
+    def test_dimension_tolerance_applies_to_its_own_area_only(self):
+        base = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (), 40, 200.0)
+        tight_face = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (), 40, 200.0, dimensions=(c.Dimension(10.0, 0.01, "datum"),),
+                                    tolerance_scope="feature")
+        fin = lambda r: next(l for l in r["lines"] if l["name"] == "Finishing")["minutes"]
+        extra = fin(total(tight_face)) - fin(total(base))
+        self.assertGreater(extra, 0.0)
+        whole_part = fin(total(base, tier="tight")) - fin(total(base))
+        self.assertLess(extra, 0.2 * whole_part)  # 10 of 300 cm2 costs far less than the whole part at tight
+
+    def test_dimension_tighter_than_milling_is_flagged(self):
+        part = c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (), 40, 200.0, dimensions=(c.Dimension(5.0, 0.005, "bore seat"),))
+        r = total(part)
+        self.assertTrue(r["dimensions"][0]["needs_secondary"])
+        self.assertTrue(any("grinding" in a for a in r["assumptions"]))
+
+    def test_ra_at_or_above_the_standard_finish_costs_nothing(self):
+        fin = lambda ra: next(l for l in total(c.PartFeatures(80.0, 300.0, (10.0, 8.0, 4.0), (), 40, 100.0, (), ra))["lines"]
+                              if l["name"] == "Finishing")["minutes"]
+        self.assertEqual(fin(3.2), fin(None))
+        self.assertEqual(fin(6.3), fin(None))
+        self.assertGreater(fin(1.6), fin(None))
+        self.assertGreater(fin(0.8), fin(1.6))
+
+    def test_curved_stepover_scales_with_root_of_ra(self):
+        m = c.MachineSpec()
+        r16 = c._finish_requirement(1.6, m, 10.0)["curved_ratio"]
+        r08 = c._finish_requirement(0.8, m, 10.0)["curved_ratio"]
+        self.assertAlmostEqual(r16 / m.curved_stepover_ratio, math.sqrt(0.5), places=6)
+        self.assertAlmostEqual(r08 / m.curved_stepover_ratio, 0.5, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()
