@@ -28,7 +28,7 @@ from app.schemas.schemas import (
     PublicSellerInfo,
 )
 from app.services.document import ensure_quote_document, pdf_generator
-from app.services.quote import family_root_id
+from app.services.quote import family_root_id, record_customer_response
 from app.services.storage import storage
 
 router = APIRouter(tags=["Public Quotes"], prefix="/public")
@@ -194,11 +194,16 @@ async def respond_to_public_quote(
     if status in (QuoteStatus.ACCEPTED.value, QuoteStatus.DECLINED.value):
         raise HTTPException(status_code=409, detail="This quote has already been responded to")
 
-    quote.status = (
-        QuoteStatus.ACCEPTED if request.action == "accept" else QuoteStatus.DECLINED
+    recorded = await record_customer_response(
+        db,
+        quote.id,
+        request.action,
+        request.note,
+        blocked_statuses=(QuoteStatus.ACCEPTED, QuoteStatus.DECLINED, QuoteStatus.EXPIRED),
     )
-    quote.customer_response_note = (request.note or "").strip() or None
-    quote.responded_at = datetime.utcnow()
+    if not recorded:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="This quote has already been responded to")
     await db.commit()
     await db.refresh(quote)
 

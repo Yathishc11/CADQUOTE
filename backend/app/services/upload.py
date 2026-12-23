@@ -5,7 +5,7 @@ import unicodedata
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Tuple
+from typing import Callable, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import UploadFile, HTTPException
@@ -142,10 +142,15 @@ async def upload_cad_file(
     db: AsyncSession,
     file: UploadFile,
     user_id: uuid.UUID,
+    gate: Optional[Callable[[str], None]] = None,
 ) -> Tuple[CADFile, bool]:
     """
     Upload and validate CAD file.
-    
+
+    ``gate`` is called with the content hash before anything is written to
+    storage, so an upload the caller is going to refuse (e.g. the free-plan
+    sample-only rule) leaves no orphaned blob behind.
+
     Returns:
         Tuple of (CADFile, is_duplicate)
     """
@@ -174,7 +179,9 @@ async def upload_cad_file(
 
     # Compute hash
     file_hash = compute_file_hash(content)
-    
+    if gate is not None:
+        gate(file_hash)
+
     # Check for duplicate
     existing_file = await check_duplicate_file(db, file_hash, user_id)
     if existing_file:

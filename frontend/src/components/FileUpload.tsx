@@ -1,7 +1,11 @@
 import { useCallback, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { Upload, CheckCircle, AlertCircle, Loader2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import type { CADFile, GeometryAnalysis } from '@/types';
+import { useAuth } from '@/components/AuthProvider';
+import { Button } from '@/components/ui';
+import { createSamplePartFile } from '@/services/samplePart';
 import {
   uploadAndProcessCADFile,
   type ProcessedCADUpload,
@@ -22,6 +26,9 @@ interface FileUploadProps {
 
 const FileUpload = ({ onFilesUploaded }: FileUploadProps) => {
   const [entries, setEntries] = useState<FileEntry[]>([]);
+  const { user } = useAuth();
+  // Mirrors the dashboard's hint; the server's 402 stays the real gate.
+  const isFreePlan = user?.plan !== 'pro';
 
   const setEntryState = (id: string, patch: Partial<FileEntry>) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
@@ -119,9 +126,30 @@ const FileUpload = ({ onFilesUploaded }: FileUploadProps) => {
         </div>
       </div>
 
-      <p className="text-sm text-ink-muted">
-        One file opens single-part configuration immediately. Multiple files open shared configuration after all uploaded parts finish processing.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink-muted">
+          One file opens single-part configuration immediately. Multiple files open shared configuration after all uploaded parts finish processing.
+        </p>
+        {/* New Quote is the main entry point, so the no-CAD-file path has to be
+            here as well as on the dashboard. */}
+        <Button
+          variant="secondary"
+          onClick={() => onDrop([createSamplePartFile()])}
+          disabled={hasInFlightEntries}
+        >
+          Try a sample part
+        </Button>
+      </div>
+
+      {isFreePlan && (
+        <p className="text-xs text-primary-800 dark:text-primary-300 bg-primary-50 dark:bg-primary-500/10 border border-primary-200 dark:border-primary-500/30 rounded-lg px-3 py-2">
+          Free plan: only the sample part can be quoted.{' '}
+          <Link to="/settings/billing" className="font-semibold underline">
+            Upgrade
+          </Link>{' '}
+          to quote your own CAD files.
+        </p>
+      )}
 
       {entries.length > 0 && (
         <div className="space-y-2">

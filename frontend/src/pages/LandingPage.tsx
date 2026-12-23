@@ -59,7 +59,7 @@ const ROUTING_STEPS = [
   {
     op: 'OP-40',
     title: 'Send the Quote',
-    detail: 'Branded PDF, emailed to your customer with validity tracking built in.',
+    detail: 'Branded PDF and a share link your customer opens to accept or decline, with validity tracking built in.',
     icon: Send,
   },
 ];
@@ -562,7 +562,7 @@ const LandingPage = () => {
         <div className="relative mx-auto grid w-full max-w-[1720px] items-center gap-12 px-4 pb-16 pt-16 sm:px-8 lg:grid-cols-[0.95fr_1.05fr] lg:px-14 lg:pb-24 lg:pt-24">
           <div>
             <SectionLabel className="fq-rise" style={{ animationDelay: '0.05s' }}>
-              AI-Measured · Benchmark-Priced
+              CAD-Measured · Benchmark-Priced
             </SectionLabel>
             <h1
               className="fq-rise mt-5 text-[2.6rem] font-bold leading-[1.06] tracking-tight text-ink sm:text-6xl xl:text-[4rem]"

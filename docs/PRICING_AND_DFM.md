@@ -174,7 +174,11 @@ per-part charge** (2026-08 fix, §13) — see §6.6.
 
 ### 5.1 Machine-rate clamps (₹/hr) — sanity bounds on configured rates
 - 3-axis: 500–1200 · 5-axis: 2000–3000 · lathe: 400–800
-- A configured rate is clamped straight into this range. (The old "divide by
+- **2026-12:** the bands clamp only **system default** rows. A rate from the
+  shop's own Cost Master row, or an explicit quote override, is used as
+  configured; if it falls outside the band, `details.rate_warnings` says so.
+  An automatic 3-axis to 5-axis upgrade still uses the 5-axis band.
+- Before 2026-12, a configured rate was clamped straight into this range. (The old "divide by
   10 if over 3000" legacy-data hack was removed in the 2026-08 audit — it
   could silently mangle a genuinely-configured premium rate; the clamp alone
   already neutralizes stale data.)
@@ -265,10 +269,12 @@ raw_weight_kg  = volume_cm3 × density / 1000          (finished part)
 buy_weight_kg  = stock_volume_cm3 × density / 1000    (billet or bar)
 buy_weight_kg  = min(buy_weight_kg, raw_weight_kg × 15)   (§5.10 cap)
 wastage_pct    = buy/raw − 1                          (reported, derived)
-rate           = clamp(configured ₹/kg, benchmark range)
+rate           = configured ₹/kg if the shop's own row/override,
+                 else clamp(configured ₹/kg, benchmark range)
 material_gross = buy_weight_kg × rate
 scrap_credit   = (buy − raw) kg × scrap_₹/kg          (optional subtract)
-min_charge     = max(₹150, rate × 0.5 kg)             (§6.1.1)
+min_charge     = max(₹150, rate × 0.5 kg) / quantity  (per lot, §6.1.1)
+material_cost  = max(material, min_charge) + ₹10 saw cut per part
 ```
 
 #### 6.1.1 Minimum stock charge
@@ -278,6 +284,12 @@ No supplier sells a 30 g offcut at bare weight price. The floor is now
 — instead of a flat ₹150 regardless of material, which understated the real
 minimum for expensive materials (a titanium offcut floored at the same ₹150
 as an aluminum one).
+
+**2026-12:** the floor applies to the **lot**, not to each part: one stock
+purchase covers the order, so the per-part floor is `lot_min / quantity`.
+Applied per part, 500 small aluminium parts were charged about ₹80,000 of
+material for about ₹4,700 of stock. Each part adds a ₹10 saw-cut charge
+(`PricingEngine.SAW_CUT_CHARGE_PER_PART`).
 
 #### 6.1.2 Scrap saving toggle
 

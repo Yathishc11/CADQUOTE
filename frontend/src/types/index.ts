@@ -239,6 +239,8 @@ export interface PricingOverrides {
   machine_efficiency_rate?: number;
   machine_setup_time_hours?: number;
   machine_name?: string;
+  /** Catalog machine row to price with. */
+  machine_rate_id?: string;
   margin_factor?: number;
   vendor_margin_pct?: number;
   platform_commission_pct?: number;

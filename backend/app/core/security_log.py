@@ -50,12 +50,24 @@ def mask_email(email: Optional[str]) -> Optional[str]:
 
 
 def client_ip(request: Optional[Request]) -> Optional[str]:
-    """Best-effort client address, honouring the reverse proxy header."""
+    """Client address as seen by the outermost trusted proxy.
+
+    X-Forwarded-For is appended to by each proxy, so only the right-most
+    TRUSTED_PROXY_COUNT entries were written by infrastructure we control; the
+    rest are whatever the client sent. Reading the left-most entry (as this
+    used to) let any caller pick a fresh "IP" per request and walk around every
+    rate-limit bucket. TRUSTED_PROXY_COUNT=0 ignores the header entirely.
+    """
     if request is None:
         return None
+    from app.core.config import settings  # local: config imports nothing from here
+
+    trusted = max(int(settings.TRUSTED_PROXY_COUNT), 0)
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if forwarded and trusted:
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if hops:
+            return hops[-trusted] if len(hops) >= trusted else hops[0]
     return request.client.host if request.client else None
 
 

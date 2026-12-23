@@ -111,6 +111,12 @@ class PricingInputs:
     # ways the formula can't see (backlog, material on hand, holidays).
     lead_time_override_days: Optional[float] = None
 
+    # True when the rate is the shop's own (its catalog row or an explicit
+    # quote override). Benchmark bands then only produce a warning: they exist
+    # to tame legacy system seed data, not to overrule what a shop configured.
+    shop_machine_rate: bool = False
+    shop_material_rate: bool = False
+
 
 @dataclass
 class PricingResult:
@@ -131,6 +137,9 @@ class PricingResult:
 
 class PricingEngine:
     """Deterministic pricing engine built from explainable formulas."""
+
+    # Cutting one blank off bar/plate for each part in the lot (INR).
+    SAW_CUT_CHARGE_PER_PART = Decimal("10.00")
 
     # India benchmark ranges (INR)
     MACHINE_RATES = {
@@ -285,8 +294,10 @@ class PricingEngine:
         # Parts needing 6+ spindle orientations are 5-axis work in practice:
         # fewer setups, but a costlier machine-hour band.
         orientations = int(inputs.machining_direction_count or 0)
-        if machine_type == "3-axis" and orientations >= 6:
+        auto_five_axis = machine_type == "3-axis" and orientations >= 6
+        if auto_five_axis:
             machine_type = "5-axis"
+        rate_warnings: List[str] = []
         material_key = self._infer_material_key(inputs.material_name, inputs.material_category)
 
         # Complexity score is scale-robust A^(3/2)/V, where simple prismatic parts
@@ -343,11 +354,20 @@ class PricingEngine:
             buy_weight_kg = raw_weight_kg * max_wastage_multiple
         wastage_pct = (buy_weight_kg / raw_weight_kg - 1.0) if raw_weight_kg > 0 else 0.0
 
-        effective_material_rate = self._normalized_material_rate(
+        benchmark_material_rate = self._normalized_material_rate(
             inputs.material_cost_per_kg,
             inputs.material_name,
             inputs.material_category,
         )
+        if inputs.shop_material_rate:
+            effective_material_rate = _to_decimal(inputs.material_cost_per_kg)
+            if benchmark_material_rate != effective_material_rate:
+                rate_warnings.append(
+                    f"Material rate Rs {float(effective_material_rate):,.0f}/kg is outside the "
+                    f"benchmark band for {inputs.material_name}; your rate was used."
+                )
+        else:
+            effective_material_rate = benchmark_material_rate
         material_cost_gross = _to_decimal(buy_weight_kg) * effective_material_rate
         scrap_weight_kg = max(buy_weight_kg - raw_weight_kg, 0.0)
         scrap_cost_per_kg = max(inputs.scrap_cost_per_kg, _to_decimal(0))
@@ -355,13 +375,21 @@ class PricingEngine:
         material_cost = material_cost_gross
         if inputs.include_scrap_saving:
             material_cost = max(material_cost_gross - scrap_saving_cost, _to_decimal(0))
-        # No supplier sells a 30 g offcut at weight price: minimum stock +
-        # saw-cut charge per part, scaled by material so a titanium offcut
-        # isn't floored at the same rupee amount as an aluminum one.
-        min_stock_charge = max(_to_decimal(150), effective_material_rate * _to_decimal(0.5))
+        # No supplier sells a 30 g offcut at weight price, so stock has a
+        # minimum charge, scaled by material so a titanium offcut isn't floored
+        # at the same rupee amount as an aluminum one. The minimum applies to
+        # the LOT (one stock purchase for the order), not to every part: per
+        # part, 500 small aluminium parts were billed ~Rs 80,000 of material
+        # for ~Rs 4,700 of stock. Each part still carries a small saw-cut
+        # charge for being cut from that stock.
+        quantity = max(int(inputs.quantity or 1), 1)
+        lot_min_stock_charge = max(_to_decimal(150), effective_material_rate * _to_decimal(0.5))
+        min_stock_charge = lot_min_stock_charge / _to_decimal(quantity)
         minimum_stock_charge_applied = material_cost < min_stock_charge
         if minimum_stock_charge_applied:
             material_cost = min_stock_charge
+        saw_cut_charge = self.SAW_CUT_CHARGE_PER_PART
+        material_cost = material_cost + saw_cut_charge
 
         details["material"] = {
             "raw_weight_kg": round(raw_weight_kg, 4),
@@ -375,6 +403,8 @@ class PricingEngine:
             "scrap_saving_included_in_cost": inputs.include_scrap_saving,
             "minimum_stock_charge_applied": minimum_stock_charge_applied,
             "min_stock_charge": float(min_stock_charge),
+            "lot_min_stock_charge": float(lot_min_stock_charge),
+            "saw_cut_charge_per_part": float(saw_cut_charge),
             "stock_size_capped": stock_capped,
             "material_cost_per_part": float(material_cost),
         }
@@ -485,7 +515,18 @@ class PricingEngine:
             base_cycle_time_min * warp_skim_pct * tolerance_time_multiplier * dfm_cycle_multiplier
         )
 
-        machine_rate_per_hour = self._normalized_machine_rate(inputs.hourly_rate, machine_type)
+        benchmark_machine_rate = self._normalized_machine_rate(inputs.hourly_rate, machine_type)
+        # An automatic 3-axis -> 5-axis upgrade is a different machine than the
+        # one the shop's rate describes, so it keeps the 5-axis band.
+        if inputs.shop_machine_rate and not auto_five_axis:
+            machine_rate_per_hour = _to_decimal(inputs.hourly_rate)
+            if benchmark_machine_rate != machine_rate_per_hour:
+                rate_warnings.append(
+                    f"Machine rate Rs {float(machine_rate_per_hour):,.0f}/hr is outside the "
+                    f"{machine_type} benchmark band; your rate was used."
+                )
+        else:
+            machine_rate_per_hour = benchmark_machine_rate
         machining_cost = _to_decimal(cycle_time_min) * machine_rate_per_hour / _to_decimal(60)
 
         details["machining"] = {
@@ -720,13 +761,16 @@ class PricingEngine:
         }
 
         # G. Overheads
-        vendor_oh = _clamp(inputs.vendor_overhead_pct, 10.0, 20.0) / 100.0
-        platform_oh = _clamp(inputs.platform_overhead_pct, 5.0, 10.0) / 100.0
+        # Floors are 0, not the old 10% / 5%: the defaults (15% / 7%) already
+        # sit inside the band, so a lower floor only matters when a shop has
+        # explicitly set a smaller value, which it must be able to do.
+        vendor_oh = _clamp(inputs.vendor_overhead_pct, 0.0, 20.0) / 100.0
+        platform_oh = _clamp(inputs.platform_overhead_pct, 0.0, 10.0) / 100.0
         overhead_multiplier = 1.0 + vendor_oh + platform_oh
         after_overhead_cost = direct_cost_per_part * _to_decimal(overhead_multiplier)
 
         # H. Scrap and risk
-        risk_multiplier = 1.0 + (_clamp(inputs.risk_factor_pct, 5.0, 20.0) / 100.0)
+        risk_multiplier = 1.0 + (_clamp(inputs.risk_factor_pct, 0.0, 20.0) / 100.0)
         risk_adjusted_cost = after_overhead_cost * _to_decimal(risk_multiplier)
 
         # Most DFM consequences are already priced in as cycle time, tooling,
@@ -808,7 +852,7 @@ class PricingEngine:
         dynamic_multiplier = self._dynamic_load_multiplier(inputs.vendor_load_pct)
         normalized_urgent_pct = self._normalized_urgent_pct(inputs.urgent_factor_pct)
         surge_multiplier = 1.0 + normalized_urgent_pct / 100.0
-        negotiation_multiplier = 1.0 + _clamp(inputs.negotiation_buffer_pct, 5.0, 10.0) / 100.0
+        negotiation_multiplier = 1.0 + _clamp(inputs.negotiation_buffer_pct, 0.0, 10.0) / 100.0
 
         priced_unit_before_moq = (
             customer_price
@@ -843,7 +887,7 @@ class PricingEngine:
             "dynamic_multiplier": round(dynamic_multiplier, 4),
             "surge_multiplier": round(surge_multiplier, 4),
             "urgent_factor_pct": round(normalized_urgent_pct, 2),
-            "negotiation_buffer_pct": round(_clamp(inputs.negotiation_buffer_pct, 5.0, 10.0), 2),
+            "negotiation_buffer_pct": round(_clamp(inputs.negotiation_buffer_pct, 0.0, 10.0), 2),
             "volume_discount_pct": round(volume_discount_pct * 100, 2),
             "min_order_value": float(min_order),
             "priced_unit_before_moq": float(priced_unit_before_moq),
@@ -910,6 +954,9 @@ class PricingEngine:
 
         def round_price(value: Decimal) -> Decimal:
             return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        if rate_warnings:
+            details["rate_warnings"] = rate_warnings
 
         return PricingResult(
             material_cost=round_price(material_cost),
@@ -1172,6 +1219,20 @@ async def calculate_pricing(
 
     machine_rate = await resolve_machine_rate(db, user_id)
 
+    # The quote builder's Machining Process dropdown names a catalog row by id.
+    # get_for_user hides other shops' rows, so an id cannot borrow a rival's
+    # rates; an unknown, foreign or inactive id falls back to the default.
+    selected_machine_id = (pricing_overrides or {}).get("machine_rate_id")
+    if selected_machine_id and user_id is not None:
+        from app.services.catalog import get_for_user
+
+        try:
+            picked = await get_for_user(db, MachineRate, uuid.UUID(str(selected_machine_id)), user_id)
+        except ValueError:
+            picked = None
+        if picked is not None and picked.is_active:
+            machine_rate = picked
+
     if machine_rate:
         machine_name = machine_rate.name
         hourly_rate = machine_rate.hourly_rate
@@ -1222,12 +1283,19 @@ async def calculate_pricing(
     # If needed, MOQ can still be applied through pricing_overrides.min_order_value.
     min_order_value = _to_decimal(0)
 
+    # Shop-owned catalog rows are priced as configured (see PricingInputs).
+    shop_machine_rate = machine_rate is not None and machine_rate.user_id is not None
+    shop_material_rate = getattr(material, "user_id", None) is not None
+
     applied_overrides: Dict[str, Any] = {}
+    if machine_rate is not None and selected_machine_id and str(machine_rate.id) == str(selected_machine_id):
+        applied_overrides["machine_rate_id"] = str(machine_rate.id)
     if pricing_overrides:
         # Existing override fields
         if pricing_overrides.get("material_cost_per_kg") is not None:
             material_cost_per_kg = _to_decimal(pricing_overrides["material_cost_per_kg"])
             applied_overrides["material_cost_per_kg"] = float(material_cost_per_kg)
+            shop_material_rate = True
 
         if pricing_overrides.get("material_density") is not None:
             material_density = float(pricing_overrides["material_density"])
@@ -1280,6 +1348,7 @@ async def calculate_pricing(
         if pricing_overrides.get("machine_hourly_rate") is not None:
             hourly_rate = _to_decimal(pricing_overrides["machine_hourly_rate"])
             applied_overrides["machine_hourly_rate"] = float(hourly_rate)
+            shop_machine_rate = True
 
         if pricing_overrides.get("machine_setup_hourly_rate") is not None:
             setup_hour_rate = _to_decimal(pricing_overrides["machine_setup_hourly_rate"])
@@ -1405,6 +1474,8 @@ async def calculate_pricing(
         min_order_value=min_order_value,
         tolerance_tier=(tolerance_tier or "general").lower(),
         lead_time_override_days=lead_time_override_days,
+        shop_machine_rate=shop_machine_rate,
+        shop_material_rate=shop_material_rate,
     )
 
     result = pricing_engine.calculate_price(inputs)
