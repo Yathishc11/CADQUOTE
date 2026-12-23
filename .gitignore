@@ -74,6 +74,10 @@ htmlcov/
 # Testing artifacts — kept local, deliberately out of the source tree.
 # The suites still exist on disk; run them with:  cd backend && python -m pytest
 Test files/
-backend/tests/
+# Suites stay out of the repo, except the cutting-model tests: they pin the model to
+# published worked examples and run in CI (python -m unittest tests.test_cutting).
+backend/tests/*
+!backend/tests/__init__.py
+!backend/tests/test_cutting.py
 backend/pytest.ini
 test_*.stl

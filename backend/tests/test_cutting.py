@@ -1,0 +1,161 @@
+"""Tests for the feature-based cutting model (app/services/cutting.py).
+
+Standard library only, so they run anywhere:
+    cd backend && python3 -m unittest tests.test_cutting -v
+
+Two kinds of test. Formula tests pin the model to published worked examples
+(CNC Cookbook, cutting-speed-formulas-lesson-6). Property tests check that the
+estimate behaves like machining: more depth costs more, a tighter tolerance never
+makes a part faster, a weaker spindle never removes material faster.
+"""
+import math
+import unittest
+
+from app.services import cutting as c
+
+INCH = 25.4
+
+
+class FormulaTests(unittest.TestCase):
+    def test_cnc_cookbook_spindle_speed_example(self):
+        # Their example: 800 SFM on a 0.5 in cutter -> 6112 RPM.
+        vc = 800 * 0.3048  # SFM -> m/min
+        self.assertAlmostEqual(c.rpm_for_surface_speed(vc, 0.5 * INCH, 1e9), 6112, delta=2)
+
+    def test_cnc_cookbook_feed_example(self):
+        # 6112 RPM, 0.001 in chip load, 4 flutes -> 24.448 IPM.
+        feed = c.table_feed_mm_min(6112, 0.001 * INCH, 4)
+        self.assertAlmostEqual(feed / INCH, 24.448, places=3)
+
+    def test_mrr_is_width_times_depth_times_feed(self):
+        self.assertAlmostEqual(c.mrr_cm3_min(3.0, 6.0, 1000.0), 18.0)
+
+    def test_power_limited_mrr(self):
+        # 5.25 kW reaching the cut, kc 2000 N/mm2 -> 157.5 cm3/min.
+        self.assertAlmostEqual(c.power_limited_mrr_cm3_min(2000.0, 7.5, 0.7), 157.5)
+
+    def test_rpm_is_capped_by_the_machine(self):
+        self.assertEqual(c.rpm_for_surface_speed(300.0, 2.0, 8000.0), 8000.0)
+
+    def test_rejects_non_positive_diameter(self):
+        with self.assertRaises(ValueError):
+            c.rpm_for_surface_speed(100.0, 0.0, 8000.0)
+
+
+class RoughingTests(unittest.TestCase):
+    def test_cutter_is_half_the_smallest_dimension_snapped_to_standard(self):
+        self.assertEqual(c.roughing_cutter_mm((6.0, 4.0, 1.2)), 6.0)  # 12 mm min -> 6
+        self.assertEqual(c.roughing_cutter_mm((20.0, 15.0, 5.0)), 25.0)  # 50 mm min -> 25
+        self.assertEqual(c.roughing_cutter_mm((20.0, 15.0, 3.0)), 12.0)  # 30 mm min -> 12 (<=15)
+
+    def test_weaker_spindle_never_removes_faster(self):
+        cut = c.CUTTING_DATA["steel"]
+        strong = c.roughing_rate(cut, c.MachineSpec(spindle_kw=15.0), 20.0)["effective_cm3_min"]
+        weak = c.roughing_rate(cut, c.MachineSpec(spindle_kw=1.0), 20.0)["effective_cm3_min"]
+        self.assertLessEqual(weak, strong)
+        self.assertEqual(c.roughing_rate(cut, c.MachineSpec(spindle_kw=1.0), 20.0)["limited_by"], "spindle power")
+
+    def test_harder_materials_are_slower(self):
+        m = c.MachineSpec()
+        rate = lambda k: c.roughing_rate(c.CUTTING_DATA[k], m, 12.0)["effective_cm3_min"]
+        self.assertGreater(rate("aluminum"), rate("steel"))
+        self.assertGreater(rate("steel"), rate("stainless"))
+        self.assertGreater(rate("stainless"), rate("titanium"))
+
+
+class HoleTests(unittest.TestCase):
+    def setUp(self):
+        self.cut = c.CUTTING_DATA["aluminum"]
+        self.m = c.MachineSpec()
+        self.rate = 10.0  # cm3/min, for interpolation of large holes
+        self.fin = 10.0   # cm2/min
+
+    def hole(self, d, depth, tier="general"):
+        return c.hole_operations(self.cut, self.m, c.Hole(d, depth), tier, self.rate, self.fin)
+
+    def test_deeper_hole_takes_longer(self):
+        self.assertGreater(self.hole(6.0, 30.0)["seconds"], self.hole(6.0, 10.0)["seconds"])
+
+    def test_pecking_only_beyond_three_diameters(self):
+        shallow = [o["op"] for o in self.hole(6.0, 15.0)["operations"]]
+        deep = [o["op"] for o in self.hole(6.0, 30.0)["operations"]]
+        self.assertFalse(any(o.startswith("peck") for o in shallow))
+        self.assertTrue(any(o.startswith("peck") for o in deep))
+
+    def test_tap_drill_diameter_is_tapped(self):
+        ops = [o["op"] for o in self.hole(5.0, 12.0)["operations"]]  # M6 tap drill
+        self.assertIn("tap M6", ops)
+        self.assertNotIn("tap M6", [o["op"] for o in self.hole(5.6, 12.0)["operations"]])
+
+    def test_tighter_tolerance_never_faster(self):
+        g = self.hole(8.0, 16.0, "general")["seconds"]
+        p = self.hole(8.0, 16.0, "precision")["seconds"]
+        t = self.hole(8.0, 16.0, "tight")["seconds"]
+        self.assertLess(g, p)
+        self.assertLess(p, t)
+
+    def test_unknown_depth_is_flagged_and_assumed(self):
+        r = c.hole_operations(self.cut, self.m, c.Hole(6.0, None), "general", self.rate, self.fin)
+        self.assertTrue(r["depth_assumed"])
+        self.assertEqual(r["depth_mm"], 12.0)
+
+    def test_large_hole_is_interpolated_not_drilled_solid(self):
+        ops = [o["op"] for o in self.hole(40.0, 20.0)["operations"]]
+        self.assertIn("pilot drill", ops)
+        self.assertIn("interpolate bore", ops)
+
+
+class EstimateTests(unittest.TestCase):
+    L_BRACKET = c.PartFeatures(volume_cm3=16.8, surface_area_cm2=52.0, bbox_cm=(6.0, 4.0, 1.2))
+
+    def test_breakdown_adds_up(self):
+        r = c.estimate_cycle(self.L_BRACKET, "aluminum")
+        self.assertAlmostEqual(sum(l["minutes"] for l in r["lines"]), r["total_min"], places=3)
+        self.assertGreater(r["total_min"], 0)
+
+    def test_no_holes_means_no_hole_time(self):
+        r = c.estimate_cycle(self.L_BRACKET, "aluminum")
+        self.assertEqual(next(l for l in r["lines"] if l["name"] == "Holes")["minutes"], 0)
+
+    def test_holes_add_time_and_tools(self):
+        base = c.estimate_cycle(self.L_BRACKET, "aluminum")
+        holed = c.estimate_cycle(
+            c.PartFeatures(16.8, 52.0, (6.0, 4.0, 1.2), holes=(c.Hole(5.0, 12.0), c.Hole(9.0, 12.0))), "aluminum"
+        )
+        self.assertGreater(holed["total_min"], base["total_min"])
+        self.assertGreater(len(holed["tools"]), len(base["tools"]))
+
+    def test_tolerance_slows_finishing_but_not_roughing(self):
+        g = c.estimate_cycle(self.L_BRACKET, "aluminum", tolerance_tier="general")
+        t = c.estimate_cycle(self.L_BRACKET, "aluminum", tolerance_tier="tight")
+        line = lambda r, n: next(l for l in r["lines"] if l["name"] == n)["minutes"]
+        self.assertEqual(line(g, "Roughing"), line(t, "Roughing"))
+        self.assertAlmostEqual(line(t, "Finishing"), 2.0 * line(g, "Finishing"), places=3)
+
+    def test_hole_volume_is_not_double_counted_in_roughing(self):
+        no_hole = c.estimate_cycle(c.PartFeatures(16.8, 52.0, (6.0, 4.0, 1.2)), "aluminum")
+        # Same solid volume: a part with a hole has a bigger box-minus-part only because
+        # the hole is void. Roughing must use box - part - hole, i.e. not grow with the hole.
+        with_hole = c.estimate_cycle(
+            c.PartFeatures(16.8, 52.0, (6.0, 4.0, 1.2), holes=(c.Hole(9.0, 12.0),)), "aluminum"
+        )
+        r = lambda x: next(l for l in x["lines"] if l["name"] == "Roughing")["minutes"]
+        self.assertLessEqual(r(with_hole), r(no_hole))
+
+    def test_unknown_material_falls_back_and_says_so(self):
+        r = c.estimate_cycle(self.L_BRACKET, "unobtainium")
+        self.assertTrue(any("steel cutting data" in a for a in r["assumptions"]))
+
+    def test_degenerate_inputs_do_not_crash_or_go_negative(self):
+        r = c.estimate_cycle(c.PartFeatures(0.0, 0.0, (0.0, 0.0, 0.0)), "aluminum")
+        self.assertGreaterEqual(r["total_min"], 0.0)
+        self.assertTrue(math.isfinite(r["total_min"]))
+
+    def test_harder_material_is_slower_for_the_same_part(self):
+        al = c.estimate_cycle(self.L_BRACKET, "aluminum")["total_min"]
+        ti = c.estimate_cycle(self.L_BRACKET, "titanium")["total_min"]
+        self.assertGreater(ti, al)
+
+
+if __name__ == "__main__":
+    unittest.main()

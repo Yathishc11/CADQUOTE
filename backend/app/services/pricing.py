@@ -18,6 +18,7 @@ from app.models.models import (
 from app.core.config import settings
 from app.services.dfm import analyze_dfm_metrics
 from app.services.threads import classify_threaded_holes
+from app.services.cutting import Hole, PartFeatures, estimate_cycle
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -110,6 +111,10 @@ class PricingInputs:
     # Manual override for the computed lead time — shop schedules vary in
     # ways the formula can't see (backlog, material on hand, holidays).
     lead_time_override_days: Optional[float] = None
+
+    # Exact B-rep holes ({diameter_mm, depth_mm, axis}); feeds the feature-based
+    # cycle model, which times each hole from its diameter AND depth.
+    brep_holes: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass
@@ -439,6 +444,39 @@ class PricingEngine:
 
         base_cycle_time_min = removal_time_min + feature_time_min + tool_change_time_min
 
+        # Feature-based model: times each feature from cutting mechanics. It
+        # always reports beside the legacy figure; it only changes the price in
+        # mode "on", and only for milling (the model does not cover turning).
+        feature_model_mode = str(getattr(settings, "FEATURE_CYCLE_MODEL", "off") or "off").lower()
+        feature_model_applied = False
+        legacy_base_cycle_time_min = base_cycle_time_min
+        if feature_model_mode in ("shadow", "on"):
+            if process_type == "turning":
+                details["feature_model"] = {
+                    "mode": feature_model_mode,
+                    "applied": False,
+                    "note": "Not applicable: the feature model covers milling only.",
+                }
+            else:
+                fm = estimate_cycle(
+                    self._part_features(inputs),
+                    material_key,
+                    tolerance_tier=(inputs.tolerance_tier or "general").lower(),
+                )
+                feature_model_applied = feature_model_mode == "on"
+                fm_total = float(fm["total_min"])
+                details["feature_model"] = {
+                    **fm,
+                    "mode": feature_model_mode,
+                    "applied": feature_model_applied,
+                    "legacy_base_cycle_min": round(legacy_base_cycle_time_min, 4),
+                    "ratio_to_legacy": round(fm_total / legacy_base_cycle_time_min, 3)
+                    if legacy_base_cycle_time_min > 0
+                    else None,
+                }
+                if feature_model_applied:
+                    base_cycle_time_min = fm_total
+
         # Tolerance tier slows cutting; DFM issues (thin walls, tool access)
         # slow it further via per-rule adjustments instead of a flat surcharge.
         tolerance = self.TOLERANCE_TIERS.get(
@@ -473,7 +511,9 @@ class PricingEngine:
 
         handling_time_min = 8.0 * number_of_setups
 
-        tolerance_time_multiplier = float(tolerance["machining_time_multiplier"])
+        # The feature model applies tolerance to finishing and holes only, so the
+        # legacy whole-part multiplier is dropped when it is in charge.
+        tolerance_time_multiplier = 1.0 if feature_model_applied else float(tolerance["machining_time_multiplier"])
         dfm_cycle_multiplier = 1.0 + _clamp(dfm_adjustments["cycle_time_pct"], 0.0, 40.0) / 100.0
         warp_prone = any(issue["code"] == "warp-risk" for issue in dfm_analysis["issues"])
         warp_skim_pct = self.WARP_CONTROL["skim_pct"] if warp_prone else 0.0
@@ -511,6 +551,7 @@ class PricingEngine:
             "tolerance_time_multiplier": round(tolerance_time_multiplier, 4),
             "dfm_cycle_multiplier": round(dfm_cycle_multiplier, 4),
             "cycle_time_min": round(cycle_time_min, 4),
+            "cycle_model": "feature" if feature_model_applied else "legacy",
             "machine_rate_per_hour": float(machine_rate_per_hour),
             "machining_cost_per_part": float(machining_cost),
         }
@@ -945,6 +986,27 @@ class PricingEngine:
         length_cm = dims[best_axis]
         diameter_cm = max(d for i, d in enumerate(dims) if i != best_axis)
         return diameter_cm, length_cm
+
+    def _part_features(self, inputs: PricingInputs) -> PartFeatures:
+        """Measured geometry as the feature model's input. Prefers exact B-rep holes."""
+        holes: List[Hole] = []
+        if inputs.brep_holes:
+            for h in inputs.brep_holes:
+                try:
+                    holes.append(Hole(float(h["diameter_mm"]), float(h.get("depth_mm") or 0) or None))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        elif inputs.hole_diameters_mm:
+            holes = [Hole(float(d), None) for d in inputs.hole_diameters_mm if d and d > 0]
+        elif inputs.hole_count:
+            # Holes counted from a mesh with no fitted diameters: assume a mid-size hole.
+            holes = [Hole(6.0, None) for _ in range(int(inputs.hole_count))]
+        return PartFeatures(
+            volume_cm3=float(inputs.volume_cm3),
+            surface_area_cm2=float(inputs.surface_area_cm2),
+            bbox_cm=(float(inputs.bbox_x_cm), float(inputs.bbox_y_cm), float(inputs.bbox_z_cm)),
+            holes=tuple(holes),
+        )
 
     def _hole_feature_seconds(
         self,
@@ -1405,6 +1467,7 @@ async def calculate_pricing(
         min_order_value=min_order_value,
         tolerance_tier=(tolerance_tier or "general").lower(),
         lead_time_override_days=lead_time_override_days,
+        brep_holes=getattr(geometry, "brep_hole_data", None),
     )
 
     result = pricing_engine.calculate_price(inputs)
