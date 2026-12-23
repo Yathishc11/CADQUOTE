@@ -84,6 +84,29 @@ fill in `source` (catalogue, edition, page) and `status`. `status` is
 echoed in every price's `feature_model.calibration`, so a number can always be
 traced to where it came from.
 
+## Manufacturer research data: `cutting_model.manufacturer_research.json`
+
+`backend/data/cutting_model.manufacturer_research.json` holds candidate cutting data for
+aluminium, steel, stainless and titanium, copied from a research document that cites
+Sandvik (Solid Round Tools 2020, CoroPak 2005.1) and Kennametal (HARVI I TE, KenCut AL,
+HP Beyond B21_HP drill) catalogues. Point `FEATURE_MODEL_CONFIG` at it to use it.
+
+* **Status stays `unverified`.** The values were copied from that document; nobody here has
+  checked them against the catalogue PDFs. The `source` of each entry says which fields are
+  cited and which are still built-in.
+* **Ranges:** where a catalogue prints min and max, the minimum is used (conservative). That
+  is a choice, not a published start value.
+* **Chip-thickness cutting force:** with `kc1` and `mc` present, roughing power uses
+  `kc = kc1 * hm^-mc`, `hm = fz * sqrt(ae/D)` instead of one fixed `kc`. Thin chips raise the
+  force well above `kc1` (steel about 3,500 N/mm2 against the old fixed 1,700). Wrought
+  aluminium has no published `mc`, so it keeps the fixed value. The rake-angle correction is not applied.
+* **Mixed editions:** `kc1`/`mc` come from the 2005 CoroPak (the 2019.2 turning tables give
+  1,800 rather than 2,000 for austenitic stainless).
+* **Gaps:** brass, copper, plastics, aluminium drilling, finishing speeds, flute counts.
+* **Effect on estimates:** on the synthetic parts the feature model is still 0.2 to 0.7 times the
+  legacy cycle time (it was 0.13 to 0.44). Finishing still dominates (about 65 to 90 %). This does not
+  show which model is right; real machining times are needed.
+
 ## Calibrating from real machining times
 
 The app already records predicted costing per quote and lets you enter the actual

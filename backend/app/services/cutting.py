@@ -67,6 +67,11 @@ class CuttingData:
     flutes: int           # typical end-mill flute count for the family
     source: str = "built-in typical value"  # where the numbers came from (catalogue, page)
     status: str = "unverified"              # "verified" only once checked against the source
+    # Optional Sandvik force model kc = kc1 * hm**-mc. kc1 is the force at a 1 mm
+    # chip; real milling chips are far thinner, so the working force is higher.
+    # When either is missing the fixed ``kc`` above is used instead.
+    kc1: Optional[float] = None             # N/mm2 at hm = 1 mm
+    mc: Optional[float] = None              # chip-thickness exponent
 
 
 # Typical ranges only. See the module docstring: unvalidated for any one shop.
@@ -147,12 +152,36 @@ def roughing_cutter_mm(bbox_cm: Sequence[float]) -> float:
     return fits[-1] if fits else STANDARD_CUTTERS_MM[0]
 
 
-def roughing_rate(cut: CuttingData, machine: MachineSpec, cutter_mm: float) -> Dict[str, float]:
+ROUGHING_AE_RATIO = 0.45  # radial engagement as a share of cutter diameter
+
+
+def mean_chip_thickness_mm(fz_mm: float, ae_ratio: float = ROUGHING_AE_RATIO) -> float:
+    """Mean chip thickness for side milling, hm = fz * sqrt(ae / D).
+
+    The usual approximation for radial engagement up to about half the diameter.
+    """
+    return fz_mm * math.sqrt(max(ae_ratio, 0.0))
+
+
+def operating_kc(cut: CuttingData, hm_mm: float) -> Tuple[float, str]:
+    """Specific cutting force at the working chip thickness, and how it was found.
+
+    kc = kc1 * hm**-mc when the material has both constants, else the fixed ``kc``.
+    The rake-angle correction is not applied (tool geometry is not modelled).
+    """
+    if cut.kc1 is not None and cut.mc is not None and hm_mm > 0:
+        return cut.kc1 * hm_mm ** (-cut.mc), f"kc1 {cut.kc1:g} x hm {hm_mm:.3f}^-{cut.mc:g}"
+    return cut.kc, "fixed kc (no kc1/mc for this material)"
+
+
+def roughing_rate(cut: CuttingData, machine: MachineSpec, cutter_mm: float) -> Dict[str, Any]:
     """Effective roughing removal rate, with the limit that set it."""
     rpm = rpm_for_surface_speed(cut.vc_rough, cutter_mm, machine.max_rpm)
-    feed = table_feed_mm_min(rpm, cut.fz_rough_per_mm * cutter_mm, cut.flutes)
-    tool_limited = mrr_cm3_min(0.45 * cutter_mm, 1.0 * cutter_mm, feed)
-    power_limited = power_limited_mrr_cm3_min(cut.kc, machine.spindle_kw, machine.drive_efficiency)
+    fz = cut.fz_rough_per_mm * cutter_mm
+    feed = table_feed_mm_min(rpm, fz, cut.flutes)
+    tool_limited = mrr_cm3_min(ROUGHING_AE_RATIO * cutter_mm, 1.0 * cutter_mm, feed)
+    kc, kc_basis = operating_kc(cut, mean_chip_thickness_mm(fz))
+    power_limited = power_limited_mrr_cm3_min(kc, machine.spindle_kw, machine.drive_efficiency)
     ideal = min(tool_limited, power_limited)
     return {
         "rpm": rpm,
@@ -160,6 +189,8 @@ def roughing_rate(cut: CuttingData, machine: MachineSpec, cutter_mm: float) -> D
         "tool_limited_cm3_min": tool_limited,
         "power_limited_cm3_min": power_limited,
         "limited_by": "spindle power" if power_limited < tool_limited else "tool feed",
+        "kc_n_mm2": kc,
+        "kc_basis": kc_basis,
         "effective_cm3_min": ideal * machine.toolpath_efficiency,
     }
 
@@ -400,11 +431,20 @@ def parse_config(raw: Mapping[str, Any], source: str = "inline") -> ModelConfig:
         flutes = entry.get("flutes", 3)
         if isinstance(flutes, bool) or not isinstance(flutes, int) or not 1 <= flutes <= 12:
             raise ConfigError(f"cutting_data.{key}.flutes must be an integer from 1 to 12")
+        kc1, mc = entry.get("kc1"), entry.get("mc")
+        if (kc1 is None) != (mc is None):
+            raise ConfigError(f"cutting_data.{key}: give both kc1 and mc, or neither")
+        if kc1 is not None:
+            if isinstance(kc1, bool) or not isinstance(kc1, (int, float)) or kc1 <= 0:
+                raise ConfigError(f"cutting_data.{key}.kc1 must be a positive number, got {kc1!r}")
+            if isinstance(mc, bool) or not isinstance(mc, (int, float)) or not 0.0 < mc < 1.0:
+                raise ConfigError(f"cutting_data.{key}.mc must be a number between 0 and 1, got {mc!r}")
         status = str(entry.get("status", "unverified"))
         if status not in ("verified", "unverified"):
             raise ConfigError(f"cutting_data.{key}.status must be 'verified' or 'unverified'")
         table[key] = CuttingData(
             key=key, flutes=flutes, source=str(entry.get("source", "unspecified")), status=status,
+            kc1=None if kc1 is None else float(kc1), mc=None if mc is None else float(mc),
             **{n: float(entry[n]) for n in _CUT_NUMERIC},
         )
     return ModelConfig(cutting_data=table, machine=machine, source=source, provenance=dict(raw.get("provenance") or {}))
