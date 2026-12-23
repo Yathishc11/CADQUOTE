@@ -115,6 +115,7 @@ def read_samples(path: str) -> List[Sample]:
                     bbox_cm=(float(row["bbox_x_cm"]), float(row["bbox_y_cm"]), float(row["bbox_z_cm"])),
                     holes=_parse_holes(row["holes"], where),
                     face_count=int(float(row["face_count"])) if (row["face_count"] or "").strip() else None,
+                    planar_area_cm2=(float(row["planar_area_cm2"]) if (row.get("planar_area_cm2") or "").strip() else None),
                 )
             except (TypeError, ValueError) as exc:
                 if isinstance(exc, CalibrationError):
@@ -294,6 +295,7 @@ def to_config_json(result: FitResult, n_samples: int, base: ModelConfig = DEFAUL
             "rapid_mm_min": m.rapid_mm_min, "tool_change_s": m.tool_change_s,
             "toolpath_efficiency": round(m.toolpath_efficiency, 4), "finish_efficiency": round(m.finish_efficiency, 4),
             "face_overhead_min": round(m.face_overhead_min, 4),
+            "flat_stepover_ratio": m.flat_stepover_ratio, "curved_stepover_ratio": m.curved_stepover_ratio,
         },
     }
     if base.source != DEFAULT_CONFIG.source:

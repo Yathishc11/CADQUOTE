@@ -229,5 +229,47 @@ class ManufacturerResearchFileTests(unittest.TestCase):
             self.assertTrue(math.isfinite(r["total_min"]) and r["total_min"] > 0, key)
 
 
+class FlatVsCurvedFinishingTests(unittest.TestCase):
+    def _est(self, planar, area=200.0, tier="general", machine=None):
+        part = c.PartFeatures(60.0, area, (8.0, 6.0, 4.0), (), None, planar)
+        return c.estimate_cycle(part, "aluminum", machine, tier)
+
+    def _finish(self, r):
+        return next(l for l in r["lines"] if l["name"] == "Finishing")["minutes"]
+
+    def test_flat_area_finishes_faster_than_curved(self):
+        self.assertLess(self._finish(self._est(200.0)), self._finish(self._est(0.0)))
+
+    def test_unknown_planar_area_equals_all_curved_and_says_so(self):
+        unknown = self._est(None)
+        self.assertAlmostEqual(self._finish(unknown), self._finish(self._est(0.0)), places=9)
+        self.assertTrue(any("Flat vs curved" in a for a in unknown["assumptions"]))
+
+    def test_more_flat_area_never_costs_more(self):
+        times = [self._finish(self._est(p)) for p in (0.0, 50.0, 100.0, 150.0, 200.0)]
+        self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_flat_area_beyond_total_is_clamped(self):
+        self.assertAlmostEqual(self._finish(self._est(9999.0)), self._finish(self._est(200.0)), places=9)
+
+    def test_rate_ratio_follows_stepover_ratio(self):
+        cut = c.CUTTING_DATA["aluminum"]
+        m = c.MachineSpec()
+        flat = c.finishing_rate_cm2_min(cut, m, stepover_ratio=m.flat_stepover_ratio)
+        curved = c.finishing_rate_cm2_min(cut, m)
+        self.assertAlmostEqual(flat / curved, m.flat_stepover_ratio / m.curved_stepover_ratio, places=9)
+
+    def test_tolerance_still_scales_both(self):
+        g, t = self._finish(self._est(100.0)), self._finish(self._est(100.0, tier="tight"))
+        self.assertAlmostEqual(t / g, 2.0, places=3)  # minutes are reported to 4 dp
+
+    def test_stepover_ratios_are_validated(self):
+        for bad in (0.0, 1.5, "x"):
+            with self.assertRaises(c.ConfigError):
+                c.parse_config({"machine": {"flat_stepover_ratio": bad}})
+        ok = c.parse_config({"machine": {"flat_stepover_ratio": 0.5, "curved_stepover_ratio": 0.2}})
+        self.assertEqual(ok.machine.flat_stepover_ratio, 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

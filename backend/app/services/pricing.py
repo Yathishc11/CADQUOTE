@@ -111,6 +111,10 @@ class PricingInputs:
     # Exact B-rep face count (STEP + OCP only) — per-feature machining time.
     face_count: Optional[int] = None
 
+    # Area of planar faces in cm2 (STEP + OCP only); None = unknown, finishing then
+    # treats all area as curved (the slower, safer assumption).
+    planar_area_cm2: Optional[float] = None
+
     # Manual override for the computed lead time — shop schedules vary in
     # ways the formula can't see (backlog, material on hand, holidays).
     lead_time_override_days: Optional[float] = None
@@ -1022,6 +1026,7 @@ class PricingEngine:
             bbox_cm=(float(inputs.bbox_x_cm), float(inputs.bbox_y_cm), float(inputs.bbox_z_cm)),
             holes=tuple(holes),
             face_count=int(inputs.face_count) if inputs.face_count else None,
+            planar_area_cm2=float(inputs.planar_area_cm2) if inputs.planar_area_cm2 is not None else None,
         )
 
     def _hole_feature_seconds(
@@ -1444,6 +1449,7 @@ async def calculate_pricing(
         machining_direction_count=getattr(geometry, "machining_direction_count", None),
         solid_count=getattr(geometry, "solid_count", None),
         face_count=getattr(geometry, "face_count", None),
+        planar_area_cm2=getattr(geometry, "planar_area_cm2", None),
         min_wall_thickness_mm=geometry.min_wall_thickness,
         triangle_count=geometry.triangle_count,
         material_name=material.name,

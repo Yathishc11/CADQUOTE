@@ -102,6 +102,12 @@ class MachineSpec:
     # Minutes of toolpath overhead per B-rep face (entries, retracts, corner
     # slow-downs). 0 until fitted to real times; see calibration.py.
     face_overhead_min: float = 0.0
+    # Finishing stepover as a share of cutter diameter. Flat faces are surfaced
+    # with wide, overlapping passes; curved (contoured) surfaces need a fine
+    # stepover to keep scallops within tolerance. Shop-practice defaults, not
+    # catalogue values: set them from real programs.
+    flat_stepover_ratio: float = 0.60
+    curved_stepover_ratio: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,10 @@ class PartFeatures:
     bbox_cm: Tuple[float, float, float]
     holes: Tuple[Hole, ...] = field(default_factory=tuple)
     face_count: Optional[int] = None
+    # Area of planar faces (cm2) from the exact B-rep; None when unknown (STL, or
+    # a STEP analysed before this was recorded). Unknown means all area is
+    # treated as curved, the slower and safer assumption.
+    planar_area_cm2: Optional[float] = None
 
 
 # --- Formulas ---------------------------------------------------------------
@@ -195,11 +205,18 @@ def roughing_rate(cut: CuttingData, machine: MachineSpec, cutter_mm: float) -> D
     }
 
 
-def finishing_rate_cm2_min(cut: CuttingData, machine: MachineSpec, cutter_mm: float = 10.0) -> float:
-    """Area covered per minute by a finishing pass (stepover = 25 % of diameter)."""
+def finishing_rate_cm2_min(
+    cut: CuttingData, machine: MachineSpec, cutter_mm: float = 10.0, stepover_ratio: Optional[float] = None
+) -> float:
+    """Area covered per minute by a finishing pass.
+
+    ``stepover_ratio`` is the share of the cutter diameter advanced per pass;
+    it defaults to the curved-surface value (the slower one).
+    """
+    ratio = machine.curved_stepover_ratio if stepover_ratio is None else stepover_ratio
     rpm = rpm_for_surface_speed(cut.vc_finish, cutter_mm, machine.max_rpm)
     feed = table_feed_mm_min(rpm, 0.6 * cut.fz_rough_per_mm * cutter_mm, cut.flutes)
-    return 0.25 * cutter_mm * feed / 100.0 * machine.finish_efficiency
+    return ratio * cutter_mm * feed / 100.0 * machine.finish_efficiency
 
 
 def _thread_for(diameter_mm: float) -> Optional[str]:
@@ -316,7 +333,8 @@ def estimate_cycle(
 
     cutter = roughing_cutter_mm(bbox_cm)
     rough = roughing_rate(cut, machine, cutter)
-    finish_rate = finishing_rate_cm2_min(cut, machine)
+    finish_rate = finishing_rate_cm2_min(cut, machine)  # curved-surface rate
+    flat_rate = finishing_rate_cm2_min(cut, machine, stepover_ratio=machine.flat_stepover_ratio)
 
     # Holes first, so their volume and wall area are not charged twice.
     hole_reports = [hole_operations(cut, machine, h, tier, rough["effective_cm3_min"], finish_rate) for h in features.holes]
@@ -330,7 +348,14 @@ def estimate_cycle(
     rough_min = removal_cm3 / max(rough["effective_cm3_min"], 0.1)
 
     finish_area_cm2 = max(features.surface_area_cm2 - hole_wall_cm2, 0.0)
-    finish_min = finish_area_cm2 / max(finish_rate, 0.1) * TOLERANCE_FINISH_FACTOR[tier]
+    if features.planar_area_cm2 is None:
+        flat_cm2 = 0.0
+        assumptions.append("Flat vs curved area unknown (no exact B-rep): all surface finished as curved.")
+    else:
+        flat_cm2 = min(max(features.planar_area_cm2, 0.0), finish_area_cm2)
+    curved_cm2 = finish_area_cm2 - flat_cm2
+    tol_factor = TOLERANCE_FINISH_FACTOR[tier]
+    finish_min = (flat_cm2 / max(flat_rate, 0.1) + curved_cm2 / max(finish_rate, 0.1)) * tol_factor
 
     tools: Set[str] = {f"rough end mill Ø{cutter:g}", "finish end mill Ø10"}
     for r in hole_reports:
@@ -346,7 +371,8 @@ def estimate_cycle(
                   f"(limited by {rough['limited_by']}, {cutter:g} mm cutter)"},
         {"name": "Holes", "minutes": round(holes_min, 4), "basis": f"{len(hole_reports)} hole(s), each timed from diameter and depth"},
         {"name": "Finishing", "minutes": round(finish_min, 4),
-         "basis": f"{finish_area_cm2:.1f} cm2 at {finish_rate:.1f} cm2/min, tolerance x{TOLERANCE_FINISH_FACTOR[tier]:g}"},
+         "basis": f"{flat_cm2:.1f} cm2 flat at {flat_rate:.1f} cm2/min + {curved_cm2:.1f} cm2 curved at "
+                  f"{finish_rate:.1f} cm2/min, tolerance x{tol_factor:g}"},
         {"name": "Tool changes", "minutes": round(tool_change_min, 4), "basis": f"{len(tools)} distinct tools"},
     ]
     if overhead_min > 0:
@@ -399,6 +425,8 @@ _MACHINE_RANGES = {
     "toolpath_efficiency": (0.02, 1.0),
     "finish_efficiency": (0.02, 1.0),
     "face_overhead_min": (0.0, 5.0),
+    "flat_stepover_ratio": (0.05, 0.95),
+    "curved_stepover_ratio": (0.02, 0.95),
 }
 
 

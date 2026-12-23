@@ -81,6 +81,9 @@ class BRepFeatures:
     # Distinct solid bodies in the file: >1 means an assembly was uploaded,
     # which cannot be quoted as a single machined part.
     solid_count: int = 1
+    # Total area of planar faces (mm2). The rest of the surface is curved and
+    # needs slower, finer 3D finishing; see services/cutting.py.
+    planar_area_mm2: float = 0.0
 
     def as_analysis_fields(self) -> Dict[str, Any]:
         """Keys merged into the geometry-analysis payload."""
@@ -90,6 +93,7 @@ class BRepFeatures:
             "machining_direction_count": self.machining_direction_count,
             "brep_hole_data": self.holes or None,
             "solid_count": self.solid_count,
+            "planar_area_mm2": self.planar_area_mm2 or None,
         }
 
 
@@ -273,7 +277,8 @@ def analyze_step_brep(file_path: str) -> Optional[BRepFeatures]:
         hole_axes = [tuple(h["axis"]) for h in holes]
         hole_direction_count = max(1, _cluster_directions(hole_axes)) if hole_axes else 1
 
-        significant_area = sum(area for _, area in planar_normals) * 0.01
+        planar_area_mm2 = sum(area for _, area in planar_normals)
+        significant_area = planar_area_mm2 * 0.01
         planar_clusters = _cluster_directions(
             [d for d, area in planar_normals if area >= significant_area]
         )
@@ -308,6 +313,7 @@ def analyze_step_brep(file_path: str) -> Optional[BRepFeatures]:
             surface_area_mm2=surface_area_mm2,
             bbox_mm=bbox_mm,
             solid_count=solid_count,
+            planar_area_mm2=planar_area_mm2,
         )
     except Exception as exc:
         logger.warning("B-rep analysis failed for %s: %s", file_path, exc)
