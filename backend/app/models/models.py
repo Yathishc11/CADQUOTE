@@ -573,6 +573,8 @@ class GeometryAnalysis(Base):
     face_count = Column(Integer, nullable=True)
     # Area of planar faces (cm2, exact B-rep): flat areas finish faster than curved ones.
     planar_area_cm2 = Column(Float, nullable=True)
+    # Closed pockets found in the B-rep: [{area_cm2, depth_mm, min_corner_radius_mm, perimeter_mm}].
+    brep_pocket_data = Column(JSON, nullable=True)
     # Per-hole detail: [{diameter_mm, depth_mm, axis}, ...]
     brep_hole_data = Column(JSON, nullable=True)
     

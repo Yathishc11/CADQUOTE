@@ -359,5 +359,53 @@ class InspectionBurdenTests(unittest.TestCase):
         self.assertEqual(r["tolerance_scope"], "feature")
 
 
+class ScrapDriverTests(unittest.TestCase):
+    def p(self, **kw):
+        return sc.scrap_probability("aluminum", "general", **kw)["probability"]
+
+    def test_short_runs_scrap_more_per_piece(self):
+        self.assertGreater(self.p(quantity=1), self.p(quantity=10))
+        self.assertGreater(self.p(quantity=10), self.p(quantity=100))
+        self.assertGreater(self.p(quantity=100), self.p(quantity=10000) - 1e-12)
+
+    def test_first_run_factor_is_two_at_one_piece(self):
+        r = sc.scrap_probability("aluminum", "general", quantity=1)
+        self.assertAlmostEqual(r["first_run_factor"], 2.0)
+        self.assertAlmostEqual(r["probability"], 2.0 * r["steady_state_probability"], places=4)
+
+    def test_more_machine_time_more_scrap(self):
+        self.assertGreater(self.p(cycle_hours=8.0), self.p(cycle_hours=0.5))
+        self.assertGreater(self.p(cycle_hours=0.5), self.p(cycle_hours=0.0))
+
+    def test_stress_release_only_above_the_threshold(self):
+        self.assertEqual(self.p(removal_fraction=0.4), self.p())
+        self.assertGreater(self.p(removal_fraction=0.9), self.p(removal_fraction=0.6))
+
+    def test_warp_prone_skips_stress_release_to_avoid_double_charge(self):
+        a = sc.scrap_probability("aluminum", "general", removal_fraction=0.95, warp_prone=True)["probability"]
+        self.assertEqual(a, self.p())
+
+    def test_complexity_raises_scrap_monotonically(self):
+        self.assertLess(self.p(complexity_norm=0.0), self.p(complexity_norm=0.5))
+        self.assertLess(self.p(complexity_norm=0.5), self.p(complexity_norm=1.0))
+        self.assertEqual(self.p(complexity_norm=1.0), self.p(complexity_norm=5.0))
+
+    def test_per_feature_tolerances_replace_the_part_tier(self):
+        by_tier = sc.scrap_probability("aluminum", "tight")["probability"]
+        one_reamed = sc.scrap_probability("aluminum", "tight", tolerance_classes={"precision": 1, "tight": 0})["probability"]
+        none = sc.scrap_probability("aluminum", "tight", tolerance_classes={})["probability"]
+        self.assertLess(none, one_reamed)
+        self.assertLess(one_reamed, by_tier)
+
+    def test_independent_risks_never_sum_past_one(self):
+        r = sc.scrap_probability("titanium", "tight", 8, 1.0, 20, 50, quantity=1, complexity_norm=1.0,
+                                 removal_fraction=1.0, cycle_hours=200.0)
+        self.assertLessEqual(r["probability"], sc.SCRAP_COEFFICIENTS["max"])
+        self.assertTrue(r["capped"])
+
+    def test_the_cnc_cookbook_default_is_reported_for_comparison_only(self):
+        self.assertEqual(sc.scrap_probability("aluminum", "general")["reference_cnc_cookbook_default"], 0.05)
+
+
 if __name__ == "__main__":
     unittest.main()

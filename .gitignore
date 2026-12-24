@@ -81,5 +81,6 @@ backend/tests/*
 !backend/tests/test_cutting.py
 !backend/tests/test_calibration.py
 !backend/tests/test_phase23.py
+!backend/tests/test_pockets.py
 backend/pytest.ini
 test_*.stl

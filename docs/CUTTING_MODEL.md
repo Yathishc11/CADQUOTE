@@ -270,3 +270,23 @@ commercial product, and keep the source PDFs out of the repository.
 - machine specs per machine in the catalog (needs a migration);
 - a per-quote confidence range from the calibration error;
 - toolpath-length estimates (new dependencies).
+
+## Update: scrap, pockets, complexity (Dec 2026)
+
+**Scrap** (`services/scrap.py`, `SCRAP_MODEL=shadow`). CNC Cookbook publishes only a single default
+scrap allowance of 5 % (G-Wizard Estimator) using the same `n / (1 - p)` yield logic; it has no scrap data by job
+type. The per-job probability here is therefore judgement, not measurement. Independent risks combine as
+`1 - prod(1 - p_i)`: base 1.0 %, tolerance (per-feature classes), material, thin walls, deep holes, tapped holes in
+stainless/titanium, extra setups, machine hours, stress release when more than half the stock is removed, and
+complexity. The total is multiplied by `1 + 1/sqrt(quantity)` (first-run learning) and capped at 30 %. Fit the
+coefficients from logged scrap before turning it on; "on" stacks with the existing 5-20 % risk factor.
+
+**Complexity** is `surface_area^1.5 / volume` (a shape ratio, about 14.7 for a solid cube), normalised to 0..1 over
+14..32. It is not a feature count; thin plates read as complex.
+
+**Pockets** (`services/pockets.py`, `brep._extract_pockets`). Closed pockets are found from the face graph. The OCP
+adapter has never been run on a real STEP file. Results are stored (`brep_pocket_data`, migration `20261224_0031`)
+and reported in `details.feature_model.brep_pockets`; they are priced only when `USE_BREP_POCKETS=true`. Open pockets,
+shoulders, slots and 3D pockets are not recognised.
+
+Migrations `20261224_0030` and `20261224_0031` have not been run; test them on a copy first.

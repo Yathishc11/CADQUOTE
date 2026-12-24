@@ -204,6 +204,9 @@ class Settings(BaseSettings):
     TOOL_CATALOG_PATH: str = ""
     # Scrap allowance: off | shadow (reported, not charged) | on (charged on top of the risk factor).
     SCRAP_MODEL: str = "shadow"
+    # Price from the pockets recognised in the B-rep. Off until the extractor has been checked
+    # against real STEP files; when off they are still reported in the price details.
+    USE_BREP_POCKETS: bool = False
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.

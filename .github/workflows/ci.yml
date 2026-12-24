@@ -30,7 +30,7 @@ jobs:
       - name: Check migration chain
         run: alembic heads 2>&1 | tee /tmp/heads.txt && test "$(grep -c '(head)' /tmp/heads.txt)" -eq 1
       - name: Cutting model tests
-        run: python -m unittest tests.test_cutting tests.test_calibration tests.test_phase23
+        run: python -m unittest tests.test_cutting tests.test_calibration tests.test_phase23 tests.test_pockets
 
   frontend:
     name: Frontend typecheck + build

@@ -19,7 +19,7 @@ from app.models.models import (
 from app.core.config import settings
 from app.services.dfm import analyze_dfm_metrics
 from app.services.threads import classify_threaded_holes
-from app.services.cutting import ConfigError, Hole, PartFeatures, estimate_cycle, feature_tolerance_burden, get_config
+from app.services.cutting import ConfigError, Hole, PartFeatures, Pocket, estimate_cycle, feature_tolerance_burden, get_config
 from app.services.requirements import apply_requirements
 from app.services.scrap import scrap_allowance, scrap_probability
 from app.services.tooling import CatalogError, cost_tool_list, get_catalog
@@ -121,6 +121,9 @@ class PricingInputs:
     # Per-feature requirements (hole tolerances, threads, pockets, Ra). Only entries a
     # person has confirmed are used; see services/requirements.py.
     feature_requirements: Optional[List[Dict[str, Any]]] = None
+
+    # Closed pockets recognised in the exact B-rep (STEP + OCP only).
+    brep_pockets: Optional[List[Dict[str, Any]]] = None
 
     # Manual override for the computed lead time — shop schedules vary in
     # ways the formula can't see (backlog, material on hand, holidays).
@@ -505,6 +508,8 @@ class PricingEngine:
                         "ratio_to_legacy": round(fm_total / legacy_base_cycle_time_min, 3)
                         if legacy_base_cycle_time_min > 0
                         else None,
+                        "brep_pockets": list(inputs.brep_pockets or []),
+                        "brep_pockets_priced": bool(inputs.brep_pockets) and bool(getattr(settings, "USE_BREP_POCKETS", False)),
                         "requirements_used": list(req_report.accepted),
                         "requirements_ignored": list(req_report.ignored),
                     }
@@ -820,6 +825,11 @@ class PricingEngine:
             sp = scrap_probability(
                 material_key, tier_key, number_of_setups, inputs.min_wall_thickness_mm,
                 max(ratios) if ratios else None, thread_count, warp_prone,
+                quantity=inputs.quantity,
+                complexity_norm=complexity_norm,
+                removal_fraction=_clamp(1.0 - float(inputs.removal_ratio or 0.0), 0.0, 1.0),
+                cycle_hours=cycle_time_min / 60.0,
+                tolerance_classes=fm_detail.get("tolerance_classes") if fm_detail.get("tolerance_scope") == "feature" else None,
             )
             variable_cost = float(material_cost + machining_cost + tooling_per_part)
             sa = scrap_allowance(inputs.quantity, sp["probability"], variable_cost)
@@ -1102,7 +1112,18 @@ class PricingEngine:
         elif inputs.hole_count:
             # Holes counted from a mesh with no fitted diameters: assume a mid-size hole.
             holes = [Hole(6.0, None) for _ in range(int(inputs.hole_count))]
+        pockets: List[Pocket] = []
+        if inputs.brep_pockets and getattr(settings, "USE_BREP_POCKETS", False):
+            for pk in inputs.brep_pockets:
+                try:
+                    pockets.append(Pocket(
+                        area_cm2=float(pk["area_cm2"]), depth_mm=float(pk["depth_mm"]),
+                        min_corner_radius_mm=float(pk["min_corner_radius_mm"]) if pk.get("min_corner_radius_mm") else None,
+                        perimeter_mm=float(pk["perimeter_mm"]) if pk.get("perimeter_mm") else None))
+                except (KeyError, TypeError, ValueError):
+                    continue
         return PartFeatures(
+            pockets=tuple(pockets),
             volume_cm3=float(inputs.volume_cm3),
             surface_area_cm2=float(inputs.surface_area_cm2),
             bbox_cm=(float(inputs.bbox_x_cm), float(inputs.bbox_y_cm), float(inputs.bbox_z_cm)),
@@ -1532,6 +1553,7 @@ async def calculate_pricing(
         solid_count=getattr(geometry, "solid_count", None),
         face_count=getattr(geometry, "face_count", None),
         planar_area_cm2=getattr(geometry, "planar_area_cm2", None),
+        brep_pockets=getattr(geometry, "brep_pocket_data", None),
         min_wall_thickness_mm=geometry.min_wall_thickness,
         triangle_count=geometry.triangle_count,
         material_name=material.name,

@@ -359,6 +359,9 @@ class GeometryAnalysisResponse(BaseSchema):
     planar_area_cm2: Optional[float] = Field(
         None, description="Total area of planar faces in cm2 from the exact B-rep (STEP only)"
     )
+    brep_pocket_data: Optional[List[dict]] = Field(
+        None, description="Closed pockets from the exact B-rep: [{area_cm2, depth_mm, min_corner_radius_mm}]"
+    )
     brep_hole_data: Optional[List[dict]] = Field(
         None, description="Exact B-rep holes: [{diameter_mm, depth_mm, axis}]"
     )

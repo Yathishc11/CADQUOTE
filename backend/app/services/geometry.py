@@ -200,6 +200,7 @@ class GeometryProcessor:
             solid_count = None
             face_count = None
             planar_area_mm2 = None
+            brep_pocket_data = None
             if file_format == "step":
                 from app.services.brep import analyze_step_brep
 
@@ -217,6 +218,7 @@ class GeometryProcessor:
                     solid_count = brep.solid_count
                     face_count = brep.face_count
                     planar_area_mm2 = brep.planar_area_mm2 or None
+                    brep_pocket_data = brep.pockets or None
                     analysis_library = "trimesh+ocp-brep"
 
                     # Exact solid volume/area/bbox (mm from OCC → cm) replace
@@ -275,6 +277,7 @@ class GeometryProcessor:
                 "solid_count": solid_count,
                 "face_count": face_count,
                 "planar_area_cm2": round(planar_area_mm2 / 100.0, 4) if planar_area_mm2 else None,
+                "brep_pocket_data": brep_pocket_data,
                 "complexity_score": round(complexity_score, 4),
                 "removal_ratio": round(removal_ratio, 4),
                 "triangle_count": len(mesh.faces),
@@ -543,6 +546,7 @@ async def process_cad_file(
         solid_count=analysis_data.get("solid_count"),
         face_count=analysis_data.get("face_count"),
         planar_area_cm2=analysis_data.get("planar_area_cm2"),
+        brep_pocket_data=analysis_data.get("brep_pocket_data"),
         complexity_score=analysis_data["complexity_score"],
         removal_ratio=analysis_data["removal_ratio"],
         triangle_count=analysis_data.get("triangle_count"),
