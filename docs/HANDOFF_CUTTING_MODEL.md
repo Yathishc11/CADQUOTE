@@ -5,7 +5,7 @@ Nothing here is secret. Do not add customer names, prices from real quotes, toke
 
 ## Where the work is
 
-Repo: CADQUOTE (FastAPI + SQLAlchemy + React). Branch `feature/cutting-model-phase1`, commits in order:
+Repo: CADQUOTE (FastAPI + SQLAlchemy + React). Branch `feature/cutting-model-clean`, commits in order:
 
 | Commit | What |
 |---|---|

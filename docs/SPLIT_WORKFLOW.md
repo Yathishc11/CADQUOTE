@@ -9,7 +9,7 @@ If it is not committed and pushed, the other side does not have it.
 - Shared remote: the main repository (`upstream` today). Push your branches to it directly; a fork is no longer needed.
 - Never push to `main`. Work on branches; merge through a pull request.
 - One branch per side, never the same branch in both places at once. Example:
-  `feature/cutting-model-phase1` (logic side) and `feature/cam-toolpath` (install/CAM side).
+  `feature/cutting-model-clean` (logic side) and `feature/cam-toolpath` (install/CAM side).
 - Files outside the repository are NOT covered (scratch scripts, reference PDFs, local `.env`, calibrated config
   files that are git-ignored). Copy those by hand if the other side needs them.
 

@@ -6,7 +6,7 @@ packages and build Docker images, with this repo cloned. Before starting, follow
 ---
 
 You are continuing work on the CADQUOTE repository. First read `docs/HANDOFF_CUTTING_MODEL.md`,
-`docs/CUTTING_MODEL.md` and `docs/SPLIT_WORKFLOW.md`. Work on a NEW branch from `feature/cutting-model-phase1`
+`docs/CUTTING_MODEL.md` and `docs/SPLIT_WORKFLOW.md`. Work on a NEW branch from `feature/cutting-model-clean`
 named `feature/cam-toolpath`. Never push to `main`, never force-push. Another session works on the logic
 branch at the same time; do not edit `backend/app/services/cutting.py`, `scrap.py`, `requirements.py`
 or `pricing.py` except where this brief says so.
