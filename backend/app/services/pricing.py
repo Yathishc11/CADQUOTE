@@ -22,6 +22,7 @@ from app.services.threads import classify_threaded_holes
 from app.services.cutting import ConfigError, Hole, PartFeatures, Pocket, estimate_cycle, feature_tolerance_burden, get_config
 from app.services.requirements import apply_requirements
 from app.services.scrap import scrap_allowance, scrap_probability
+from app.services.fixture import fixture_hours as fixture_hours_for_part
 from app.services.tool_ledger import usage_from_tool_list
 from app.services.tooling import CatalogError, cost_tool_list, get_catalog
 
@@ -790,13 +791,29 @@ class PricingEngine:
 
         # D2b. Non-standard fixture: one per batch when the part needs many setups
         # or is warp-prone (soft jaws / custom clamp). Hours are a placeholder.
-        fixture_hours = max(0.0, float(getattr(settings, "FIXTURE_HOURS", 0.0) or 0.0))
         fixture_min_setups = int(getattr(settings, "FIXTURE_MIN_SETUPS", 3))
+        fixture_mode = str(getattr(settings, "FIXTURE_MODE", "rule") or "rule").lower()
         fixture_reasons = []
         if number_of_setups >= fixture_min_setups:
             fixture_reasons.append(f"{number_of_setups} setups")
         if warp_prone:
             fixture_reasons.append("warp risk")
+        fixture_breakdown = None
+        if fixture_mode == "off":
+            fixture_hours = 0.0
+        elif fixture_mode == "flat":
+            fixture_hours = max(0.0, float(getattr(settings, "FIXTURE_HOURS", 0.0) or 0.0))
+        else:
+            fixture_breakdown = fixture_hours_for_part(
+                setups=number_of_setups,
+                longest_cm=max(inputs.bbox_x_cm, inputs.bbox_y_cm, inputs.bbox_z_cm),
+                min_wall_mm=inputs.min_wall_thickness_mm,
+                warp_prone=warp_prone,
+                tolerance_tier=inputs.tolerance_tier or "general",
+                machine_type=machine_type,
+                quantity=inputs.quantity,
+            )
+            fixture_hours = fixture_breakdown["hours"]
         fixture_count = 1 if (fixture_hours > 0 and fixture_reasons) else 0
         fixture_total = _to_decimal(fixture_hours * fixture_count) * machine_rate_per_hour
         fixture_per_part = fixture_total / _to_decimal(max(inputs.quantity, 1))
@@ -806,8 +823,12 @@ class PricingEngine:
             "fixture_total": float(fixture_total),
             "fixture_cost_per_part": float(fixture_per_part),
             "reasons": fixture_reasons if fixture_count else [],
-            "basis": "assumed hours x machine rate (unverified)",
+            "basis": ("hours worked out from the part x machine rate (coefficients unverified)"
+                      if fixture_breakdown else "assumed hours x machine rate (unverified)"),
+            "mode": fixture_mode,
         }
+        if fixture_breakdown and fixture_count:
+            details["fixture"]["hours_breakdown"] = fixture_breakdown
 
         # D3. Warp control: stress relief is one furnace/oven cycle per batch.
         warp_stress_relief_total = _to_decimal(self.WARP_CONTROL["stress_relief_inr"] if warp_prone else 0.0)

@@ -63,12 +63,12 @@ class HandlingTests(unittest.TestCase):
 class FixtureTests(unittest.TestCase):
     def price(self, hours=2.0, min_setups=3, qty=1):
         from dataclasses import replace
-        old = (settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS)
-        settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS = hours, min_setups
+        old = (settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS, settings.FIXTURE_MODE)
+        settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS, settings.FIXTURE_MODE = hours, min_setups, "flat"
         try:
             return PricingEngine().calculate_price(replace(inputs(), quantity=qty))
         finally:
-            settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS = old
+            settings.FIXTURE_HOURS, settings.FIXTURE_MIN_SETUPS, settings.FIXTURE_MODE = old
 
     def test_three_setups_get_one_fixture_at_hours_times_rate(self):
         d = self.price()

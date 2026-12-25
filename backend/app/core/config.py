@@ -204,10 +204,13 @@ class Settings(BaseSettings):
     # 8 is the long-standing default; one real reference part suggests it is high.
     HANDLING_MIN_PER_SETUP: float = 8.0
     # One-time non-standard fixture charge: one fixture when a part needs at least
-    # FIXTURE_MIN_SETUPS setups or is warp-prone, costing FIXTURE_HOURS x machine rate
-    # per batch. 2.0 h is an unverified placeholder; set FIXTURE_HOURS=0 to turn it off.
+    # FIXTURE_MIN_SETUPS setups or is warp-prone, costing the fixture hours x machine rate
+    # per batch. FIXTURE_MODE: "rule" works the hours out from the part (setups, length,
+    # thin walls, warp, tolerance, 5-axis, batch size; see services/fixture.py, coefficients
+    # unverified), "flat" uses FIXTURE_HOURS for every part, "off" charges nothing.
     FIXTURE_MIN_SETUPS: int = 3
-    FIXTURE_HOURS: float = 2.0
+    FIXTURE_MODE: str = "rule"
+    FIXTURE_HOURS: float = 2.0  # used only in "flat" mode
     # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
     TOOL_CATALOG_PATH: str = ""
     # The tool library shops browse and pick from (data/tool_catalog.csv, prices and tool life are
