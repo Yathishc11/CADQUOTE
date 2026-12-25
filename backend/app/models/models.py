@@ -817,3 +817,29 @@ class ShopToolStock(Base):
     counted_from = Column(DateTime, nullable=False, default=datetime.utcnow)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ToolCatalogEntry(Base):
+    """One tool of the shared tool library (price, size, life). Loaded into memory for pricing."""
+    __tablename__ = "tool_catalog"
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    tool_id = Column(String(120), nullable=False, index=True)
+    supplier = Column(String(80), nullable=False)
+    series = Column(String(160), nullable=False, default="")
+    kind = Column(String(24), nullable=False)
+    diameter_mm = Column(Float, nullable=False)
+    thread = Column(String(20), nullable=False, default="")
+    flutes = Column(Integer, nullable=True)
+    coating = Column(String(60), nullable=False, default="")
+    iso_groups = Column(String(30), nullable=False)          # "N;P"
+    price_inr = Column(Float, nullable=False)
+    life_min = Column(Float, nullable=False)
+    source = Column(Text, nullable=False)
+    status = Column(String(12), nullable=False, default="unverified")
+    pack_qty = Column(Integer, nullable=False, default=1)
+    edges_per_insert = Column(Integer, nullable=False, default=1)
+    regrinds = Column(Integer, nullable=False, default=0)
+    regrind_cost_inr = Column(Float, nullable=False, default=0.0)
+    dia_min_mm = Column(Float, nullable=True)
+    dia_max_mm = Column(Float, nullable=True)

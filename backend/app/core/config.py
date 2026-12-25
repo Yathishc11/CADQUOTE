@@ -213,10 +213,11 @@ class Settings(BaseSettings):
     FIXTURE_HOURS: float = 2.0  # used only in "flat" mode
     # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
     TOOL_CATALOG_PATH: str = ""
-    # The tool library shops browse and pick from (data/tool_catalog.csv, prices and tool life are
+    # The tool library shops browse and pick from. "db" = the tool_catalog table, loaded with
+    # `python -m app.manage import-tools <file.csv>`; a file path is also accepted (data/tool_catalog.csv, prices and tool life are
     # assumptions marked "unverified"). Used for pricing only when a shop picks a tool on a quote,
     # unless TOOL_CATALOG_PATH is set, which turns tool-list costing on for every quote.
-    TOOL_LIBRARY_PATH: str = str(Path(__file__).resolve().parents[2] / "data" / "tool_catalog.csv")
+    TOOL_LIBRARY_PATH: str = "db"
     # How a tool use is priced from the catalogue: "average" = typical cost of that feature across
     # all suppliers' matching tools (default); "direct" = the single cheapest matching tool.
     TOOL_COST_MODE: str = "average"

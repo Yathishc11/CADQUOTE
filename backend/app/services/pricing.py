@@ -1471,7 +1471,9 @@ async def calculate_pricing(
     system default is used, which keeps existing callers working.
     """
     from app.services.catalog import resolve_machine_rate
+    from app.services.tool_catalog_store import ensure_db_catalog
 
+    await ensure_db_catalog(db)
     machine_rate = await resolve_machine_rate(db, user_id)
 
     # The quote builder's Machining Process dropdown names a catalog row by id.

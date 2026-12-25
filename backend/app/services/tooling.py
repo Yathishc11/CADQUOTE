@@ -399,6 +399,15 @@ def cost_tool_list(
 
 _CACHE: Dict[Tuple[str, float], List[ToolSpec]] = {}
 
+# The shared tool library lives in the database (table tool_catalog). It is held in memory
+# because pricing reads it synchronously; tool_catalog_store refreshes it.
+DB_SOURCE = "db"
+_DB: Dict[str, object] = {"tools": None}
+
+
+def set_db_catalog(tools: Optional[Sequence[ToolSpec]]) -> None:
+    _DB["tools"] = list(tools) if tools else None
+
 
 def get_catalog(path: Optional[str]) -> Optional[List[ToolSpec]]:
     """Cached catalogue by modification time; None when no path is configured."""
@@ -406,6 +415,8 @@ def get_catalog(path: Optional[str]) -> Optional[List[ToolSpec]]:
 
     if not path:
         return None
+    if path == DB_SOURCE:
+        return _DB["tools"]  # type: ignore[return-value]
     try:
         stamp = os.path.getmtime(path)
     except OSError as exc:

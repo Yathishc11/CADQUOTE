@@ -48,6 +48,14 @@ async def lifespan(app: FastAPI):
         await seed_if_empty()
     except Exception as e:
         logger.warning(f"Seed check failed: {e}")
+
+    try:
+        from app.core.database import get_db_session
+        from app.services.tool_catalog_store import refresh_db_catalog
+        async with get_db_session() as session:
+            logger.info("Tool library: %d tools loaded", await refresh_db_catalog(session))
+    except Exception as e:
+        logger.warning(f"Tool library not loaded: {e}")
     
     # Connect to Redis. cache.connect() swallows its own failure, so report
     # what actually happened rather than always claiming success.

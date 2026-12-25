@@ -8,6 +8,8 @@ not — can escalate a user to admin.
     python -m app.manage grant-admin owner@example.com
     python -m app.manage grant-admin owner@example.com --verify --pro   # local testing
     python -m app.manage set-password owner@example.com   # asks for the new password
+    python -m app.manage import-tools tools.csv           # replace the tool library
+    python -m app.manage export-tools backup.csv          # write the tool library to a file
     python -m app.manage revoke-admin owner@example.com
 """
 from __future__ import annotations
@@ -151,6 +153,46 @@ async def set_password(email: str) -> int:
     return 0
 
 
+async def import_tools(path: str, *, assume_yes: bool) -> int:
+    """Replace the shared tool library with the rows of a CSV (validated first, all or nothing)."""
+    from app.services.tool_catalog_store import replace_catalog
+    from app.services.tooling import CatalogError, load_catalog
+
+    try:
+        specs = load_catalog(path)
+    except CatalogError as exc:
+        print(f"Nothing imported: {exc}", file=sys.stderr)
+        return 1
+    print(f"{len(specs)} valid tools in {path}.")
+    if not assume_yes and input("Replace the whole tool library with them? [y/N] ").strip().lower() not in {"y", "yes"}:
+        print("Aborted.")
+        return 1
+    async with async_session_maker() as session:
+        n = await replace_catalog(session, specs)
+    print(f"Tool library now holds {n} tools.")
+    return 0
+
+
+async def export_tools(path: str) -> int:
+    """Write the shared tool library to a CSV, for backup or for loading elsewhere."""
+    import csv
+    from sqlalchemy import select as _select
+    from app.models.models import ToolCatalogEntry
+
+    cols = ("tool_id", "supplier", "series", "kind", "diameter_mm", "thread", "flutes", "coating", "iso_groups",
+            "price_inr", "life_min", "source", "status", "pack_qty", "edges_per_insert", "regrinds",
+            "regrind_cost_inr", "dia_min_mm", "dia_max_mm")
+    async with async_session_maker() as session:
+        rows = (await session.execute(_select(ToolCatalogEntry).order_by(ToolCatalogEntry.kind, ToolCatalogEntry.diameter_mm))).scalars().all()
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow(["" if getattr(r, c) is None else getattr(r, c) for c in cols])
+    print(f"Wrote {len(rows)} tools to {path}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app.manage", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -166,6 +208,13 @@ def main(argv: list[str] | None = None) -> int:
     setpw = sub.add_parser("set-password", help="Set a new password for an account (asks for it)")
     setpw.add_argument("email")
 
+    imp = sub.add_parser("import-tools", help="Replace the tool library with a CSV file")
+    imp.add_argument("path")
+    imp.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+
+    exp = sub.add_parser("export-tools", help="Write the tool library to a CSV file")
+    exp.add_argument("path")
+
     revoke = sub.add_parser("revoke-admin", help="Revoke the admin role")
     revoke.add_argument("email")
     revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
@@ -176,6 +225,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.command == "list-admins":
                 return await list_admins()
+            if args.command == "import-tools":
+                return await import_tools(args.path, assume_yes=args.yes)
+            if args.command == "export-tools":
+                return await export_tools(args.path)
             if args.command == "set-password":
                 return await set_password(args.email)
             if args.command == "grant-admin":

@@ -9,10 +9,16 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.models import User
+from app.services.tool_catalog_store import ensure_db_catalog
 from app.services.tool_usage_store import remove_stock, set_stock, stock_report
 from app.services.tooling import CatalogError, get_catalog, search_tools, coverage_report
 
-router = APIRouter(prefix="/tools", tags=["tools"])
+async def _fresh_catalog(db: AsyncSession = Depends(get_db)) -> None:
+    """Keep the in-memory tool library in step with the database on every tools request."""
+    await ensure_db_catalog(db)
+
+
+router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(_fresh_catalog)])
 
 
 def _catalog():
@@ -21,7 +27,7 @@ def _catalog():
     except CatalogError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     if cat is None:
-        raise HTTPException(status_code=404, detail="No tool library is configured (TOOL_CATALOG_PATH is empty).")
+        raise HTTPException(status_code=404, detail="The tool library is empty. Load it with: python -m app.manage import-tools <file.csv>")
     return cat
 
 
