@@ -760,6 +760,19 @@ class PricingEngine:
         }
         if tool_list_costing is not None:
             details["tooling"]["tool_list"] = tool_list_costing
+        elif feature_tool_uses:
+            # Catalogue costing is off for this quote, so the price above is the legacy figure.
+            # Still list the tools this part needs (not charged) so the shop can pick one;
+            # picking a tool switches this quote to tool-list costing.
+            try:
+                preview_catalog = get_catalog(getattr(settings, "TOOL_LIBRARY_PATH", ""))
+                if preview_catalog:
+                    details["tooling"]["tool_list_preview"] = cost_tool_list(
+                        feature_tool_uses, preview_catalog, material_key, tooling_wear_rate_per_hour,
+                        mode=getattr(settings, "TOOL_COST_MODE", "average"),
+                    )
+            except CatalogError as exc:
+                logger.warning("Tool preview unavailable: %s", exc)
 
         # D2. NRE: process/fixture engineering on jobs complex enough to need
         # it (many setups or 5-axis work). Amortized across the batch.

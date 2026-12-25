@@ -263,6 +263,7 @@ export interface LibraryTool {
   price_inr: number;
   pack_qty: number;
   life_min: number;
+  total_life_min?: number;
   regrinds: number;
   cost_per_min: number;
   status: string;

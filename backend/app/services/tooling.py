@@ -453,6 +453,7 @@ def search_tools(
             "diameter_mm": t.diameter_mm, "dia_min_mm": t.dia_min_mm, "dia_max_mm": t.dia_max_mm,
             "coating": t.coating, "iso_groups": list(t.iso_groups), "price_inr": t.price_inr,
             "pack_qty": t.pack_qty, "life_min": t.life_min, "regrinds": t.regrinds,
+            "total_life_min": round(t.life_min * (1 + t.regrinds), 1),
             "cost_per_min": round(t.cost_per_minute, 2), "status": t.status,
             "price_is_from_price": "From-price" in t.source or "From-price" in t.series,
         }

@@ -85,7 +85,7 @@ function ToolRow({ line, material, selected, onPick }: { line: Line; material: s
 /** Lets a shop swap the tool behind each cutting operation; the price recalculates from that tool's price, life and regrinds. */
 export default function ToolPicker({ pricing, selections, onChange }: Props) {
   const tooling = (pricing?.pricing_explanation as Record<string, any> | undefined)?.tooling;
-  const list = tooling?.tool_list;
+  const list = tooling?.tool_list ?? tooling?.tool_list_preview;
   const lines: Line[] = [...(list?.lines ?? []), ...(list?.unpriced ?? [])];
   const material = (pricing?.material as any)?.category ?? (pricing?.material as any)?.name ?? '';
   const materialKey = String(material).toLowerCase().includes('alum') ? 'aluminum'

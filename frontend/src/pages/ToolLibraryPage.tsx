@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Wrench } from 'lucide-react';
-import type { ToolCoverageResponse, ToolLibraryResponse } from '@/types';
+import type { LibraryTool, ToolCoverageResponse, ToolLibraryResponse } from '@/types';
 import { getToolCoverage, getToolLibrary } from '@/services/api';
 import { Field, Input, Select } from '@/components/ui';
 
+type SortKey = 'cost_per_min' | 'supplier' | 'price' | 'life' | 'total_life' | 'regrinds';
 const KINDS = ['end mill', 'drill', 'reamer', 'tap', 'spot drill', 'boring bar', 'insert'];
 const MATERIALS = [
   { v: '', l: 'Any material' }, { v: 'steel', l: 'Steel' }, { v: 'aluminum', l: 'Aluminium' },
@@ -20,6 +21,50 @@ export default function ToolLibraryPage() {
   const [result, setResult] = useState<ToolLibraryResponse | null>(null);
   const [error, setError] = useState('');
   const [coverage, setCoverage] = useState<ToolCoverageResponse | null>(null);
+  // Filters and sorting applied to the results already fetched for this size.
+  const [supplierF, setSupplierF] = useState('');
+  const [coatingF, setCoatingF] = useState('');
+  const [lifeMin, setLifeMin] = useState('');
+  const [lifeMax, setLifeMax] = useState('');
+  const [priceMax, setPriceMax] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('cost_per_min');
+  const [sortDir, setSortDir] = useState<1 | -1>(1);
+
+  const suppliers = useMemo(() => Array.from(new Set((result?.tools ?? []).map((t) => t.supplier))).sort(), [result]);
+  const coatings = useMemo(() => Array.from(new Set((result?.tools ?? []).map((t) => t.coating).filter(Boolean))).sort(), [result]);
+  const rows = useMemo(() => {
+    const lo = lifeMin === '' ? -Infinity : Number(lifeMin);
+    const hi = lifeMax === '' ? Infinity : Number(lifeMax);
+    const pm = priceMax === '' ? Infinity : Number(priceMax);
+    const list = (result?.tools ?? []).filter((t) => {
+      const total = t.total_life_min ?? t.life_min * (1 + t.regrinds);
+      return (!supplierF || t.supplier === supplierF)
+        && (!coatingF || t.coating === coatingF)
+        && total >= lo && total <= hi
+        && t.price_inr / t.pack_qty <= pm;
+    });
+    const val = (t: LibraryTool): number | string => {
+      switch (sortKey) {
+        case 'supplier': return t.supplier;
+        case 'price': return t.price_inr / t.pack_qty;
+        case 'life': return t.life_min;
+        case 'total_life': return t.total_life_min ?? t.life_min * (1 + t.regrinds);
+        case 'regrinds': return t.regrinds;
+        default: return t.cost_per_min;
+      }
+    };
+    return [...list].sort((a, b) => {
+      const x = val(a), y = val(b);
+      return (typeof x === 'string' ? x.localeCompare(String(y)) : Number(x) - Number(y)) * sortDir;
+    });
+  }, [result, supplierF, coatingF, lifeMin, lifeMax, priceMax, sortKey, sortDir]);
+
+  const sortBy = (k: SortKey) => {
+    if (k === sortKey) setSortDir((d) => (d === 1 ? -1 : 1));
+    else { setSortKey(k); setSortDir(1); }
+  };
+  const arrow = (k: SortKey) => (k === sortKey ? (sortDir === 1 ? ' ▲' : ' ▼') : '');
+  const filtersOn = !!(supplierF || coatingF || lifeMin || lifeMax || priceMax);
 
   useEffect(() => {
     getToolCoverage().then(setCoverage).catch(() => setCoverage(null));
@@ -82,13 +127,49 @@ export default function ToolLibraryPage() {
 
       {result && result.found && (
         <section className="overflow-x-auto rounded-xl border border-edge bg-surface">
-          <p className="border-b border-edge px-4 py-2 text-sm text-ink-muted">{result.count} tools, cheapest per minute first.</p>
+          <div className="grid gap-3 border-b border-edge p-4 sm:grid-cols-5">
+            <Field label="Supplier">
+              {(props) => <Select {...props} value={supplierF} onChange={(e) => setSupplierF(e.target.value)}>
+                <option value="">All suppliers</option>
+                {suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
+              </Select>}
+            </Field>
+            <Field label="Coating">
+              {(props) => <Select {...props} value={coatingF} onChange={(e) => setCoatingF(e.target.value)}>
+                <option value="">Any coating</option>
+                {coatings.map((x) => <option key={x} value={x}>{x}</option>)}
+              </Select>}
+            </Field>
+            <Field label="Total life min (min)" helper="Cutting minutes over all regrinds">
+              {(props) => <Input {...props} type="number" min="0" value={lifeMin} onChange={(e) => setLifeMin(e.target.value)} />}
+            </Field>
+            <Field label="Total life max (min)">
+              {(props) => <Input {...props} type="number" min="0" value={lifeMax} onChange={(e) => setLifeMax(e.target.value)} />}
+            </Field>
+            <Field label="Max price each (₹)">
+              {(props) => <Input {...props} type="number" min="0" value={priceMax} onChange={(e) => setPriceMax(e.target.value)} />}
+            </Field>
+          </div>
+          <p className="flex items-center justify-between border-b border-edge px-4 py-2 text-sm text-ink-muted">
+            <span>{rows.length} of {result.count} tools. Click a column heading to sort.</span>
+            {filtersOn && (
+              <button type="button" className="text-brand-600 hover:underline" onClick={() => { setSupplierF(''); setCoatingF(''); setLifeMin(''); setLifeMax(''); setPriceMax(''); }}>Clear filters</button>
+            )}
+          </p>
           <table className="w-full text-sm">
             <thead className="text-left text-xs uppercase text-ink-muted">
-              <tr><th className="px-4 py-2">Supplier</th><th>Series</th><th>Coating</th><th className="text-right">Price</th><th className="text-right">Life (min)</th><th className="text-right">Regrinds</th><th className="px-4 text-right">₹/min</th></tr>
+              <tr>
+                <th className="cursor-pointer px-4 py-2" onClick={() => sortBy('supplier')}>Supplier{arrow('supplier')}</th>
+                <th>Series</th><th>Coating</th>
+                <th className="cursor-pointer text-right" onClick={() => sortBy('price')}>Price{arrow('price')}</th>
+                <th className="cursor-pointer text-right" onClick={() => sortBy('life')}>Life / grind (min){arrow('life')}</th>
+                <th className="cursor-pointer text-right" onClick={() => sortBy('regrinds')}>Regrinds{arrow('regrinds')}</th>
+                <th className="cursor-pointer text-right" onClick={() => sortBy('total_life')}>Total life (min){arrow('total_life')}</th>
+                <th className="cursor-pointer px-4 text-right" onClick={() => sortBy('cost_per_min')}>₹/min{arrow('cost_per_min')}</th>
+              </tr>
             </thead>
             <tbody>
-              {result.tools.map((t) => (
+              {rows.map((t) => (
                 <tr key={t.tool_id + t.iso_groups.join('')} className="border-t border-edge">
                   <td className="px-4 py-2">{t.supplier}</td>
                   <td>{t.series}{t.price_is_from_price ? <span className="ml-1 text-xs text-ink-muted">(from price)</span> : null}</td>
@@ -96,6 +177,7 @@ export default function ToolLibraryPage() {
                   <td className="text-right tabular-nums">{inr(t.price_inr / t.pack_qty)}</td>
                   <td className="text-right tabular-nums">{t.life_min}</td>
                   <td className="text-right tabular-nums">{t.regrinds}</td>
+                  <td className="text-right tabular-nums">{t.total_life_min ?? Math.round(t.life_min * (1 + t.regrinds))}</td>
                   <td className="px-4 text-right font-medium tabular-nums">{t.cost_per_min.toFixed(2)}</td>
                 </tr>
               ))}

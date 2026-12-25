@@ -6,6 +6,7 @@ not — can escalate a user to admin.
 
     python -m app.manage list-admins
     python -m app.manage grant-admin owner@example.com
+    python -m app.manage grant-admin owner@example.com --verify --pro   # local testing
     python -m app.manage revoke-admin owner@example.com
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from datetime import datetime
 
 from sqlalchemy import select
 
@@ -46,7 +48,7 @@ async def list_admins() -> int:
     return 0
 
 
-async def set_role(email: str, role: str, *, assume_yes: bool) -> int:
+async def set_role(email: str, role: str, *, assume_yes: bool, verify: bool = False, pro: bool = False) -> int:
     async with async_session_maker() as session:
         user = await _find_user(session, email)
         if user is None:
@@ -54,7 +56,7 @@ async def set_role(email: str, role: str, *, assume_yes: bool) -> int:
             print("The user must register through the app first.", file=sys.stderr)
             return 1
 
-        if (user.role or "user") == role:
+        if (user.role or "user") == role and not (verify or pro):
             print(f"{user.email} already has role {role!r}. Nothing to do.")
             return 0
 
@@ -85,6 +87,14 @@ async def set_role(email: str, role: str, *, assume_yes: bool) -> int:
 
         previous = user.role or "user"
         user.role = role
+        if verify and not user.email_verified:
+            # Local testing only: marks the address verified without the emailed link.
+            user.email_verified = True
+            user.email_verified_at = datetime.utcnow()
+        if pro:
+            # Unlimited Pro with no expiry, so the paywall never blocks testing.
+            user.plan = "pro"
+            user.plan_expires_at = None
         # A privilege change also ends the user's current session, so the new
         # role takes effect on a fresh sign-in and any hijacked session dies.
         user.session_id = None
@@ -115,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     grant = sub.add_parser("grant-admin", help="Grant the admin role to an existing account")
     grant.add_argument("email")
     grant.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    grant.add_argument("--verify", action="store_true", help="Mark the email verified (local testing)")
+    grant.add_argument("--pro", action="store_true", help="Set the plan to Pro with no expiry (local testing)")
 
     revoke = sub.add_parser("revoke-admin", help="Revoke the admin role")
     revoke.add_argument("email")
@@ -127,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "list-admins":
                 return await list_admins()
             if args.command == "grant-admin":
-                return await set_role(args.email, "admin", assume_yes=args.yes)
+                return await set_role(args.email, "admin", assume_yes=args.yes, verify=args.verify, pro=args.pro)
             return await set_role(args.email, "user", assume_yes=args.yes)
         finally:
             await close_db()
