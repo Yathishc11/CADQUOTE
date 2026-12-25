@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Wrench } from 'lucide-react';
-import type { PricingResponse, ToolLibraryResponse } from '@/types';
-import { getToolLibrary } from '@/services/api';
+import type { PricingResponse, ToolLibraryResponse, ToolStockItem } from '@/types';
+import { getToolLibrary, getToolStock } from '@/services/api';
 import { Select } from '@/components/ui';
 
 const inr = (v: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(v);
@@ -26,9 +26,11 @@ interface Props {
 
 const keyOf = (l: Line) => l.selection_key ?? `${l.kind}:${Number(l.diameter_mm)}${l.thread ? ':' + l.thread.toUpperCase() : ''}`;
 
-function ToolRow({ line, material, selected, onPick }: { line: Line; material: string; selected?: string; onPick: (id: string) => void }) {
+function ToolRow({ line, material, selected, quantity, onPick }: { line: Line; material: string; selected?: string; quantity: number; onPick: (id: string) => void }) {
   const [lib, setLib] = useState<ToolLibraryResponse | null>(null);
   const [failed, setFailed] = useState(false);
+  const [stock, setStock] = useState<ToolStockItem[]>([]);
+  useEffect(() => { getToolStock().then(setStock).catch(() => setStock([])); }, [selected]);
 
   useEffect(() => {
     let live = true;
@@ -68,6 +70,18 @@ function ToolRow({ line, material, selected, onPick }: { line: Line; material: s
               </option>
             ))}
           </Select>
+          {picked && (() => {
+            const held = stock.find((x) => x.tool_id === picked.tool_id && x.supplier === picked.supplier);
+            if (!held || held.remaining_min === undefined) return null;
+            const job = Number(line.minutes ?? 0) * quantity;  // minutes are per part; the order uses them for every part
+            const short = Math.max(job - held.remaining_min, 0);
+            return (
+              <p className="mt-1 text-xs text-ink-muted">
+                Your stock: {held.units_on_hand} on hand, {held.remaining_min} min of life left.
+                {short > 0 ? ` This job needs ${job.toFixed(1)} min, so about ${short.toFixed(1)} min comes from a new tool.` : ` This job uses ${job.toFixed(1)} min of it.`}
+              </p>
+            );
+          })()}
           {picked && (
             <p className="mt-1 text-xs text-ink-muted">
               Priced from {inr(picked.price_inr / picked.pack_qty)} each, {picked.life_min} min per grind
@@ -114,6 +128,7 @@ export default function ToolPicker({ pricing, selections, onChange }: Props) {
               key={k}
               line={l}
               material={materialKey}
+              quantity={Math.max(Number((pricing as any).quantity) || 1, 1)}
               selected={selections[k]}
               onPick={(id) => {
                 const next = { ...selections };

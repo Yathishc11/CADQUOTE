@@ -2,10 +2,14 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.core.database import get_db
 from app.models.models import User
+from app.services.tool_usage_store import remove_stock, set_stock, stock_report
 from app.services.tooling import CatalogError, get_catalog, search_tools, coverage_report
 
 router = APIRouter(prefix="/tools", tags=["tools"])
@@ -43,3 +47,31 @@ async def coverage(_user: User = Depends(get_current_user)):
     cat = _catalog()
     gaps = coverage_report(cat)
     return {"tools_in_library": len(cat), "gap_count": len(gaps), "gaps": gaps}
+
+
+class StockIn(BaseModel):
+    tool_id: str = Field(min_length=1, max_length=120)
+    supplier: str = Field(min_length=1, max_length=80)
+    units_on_hand: int = Field(ge=0, le=100000)
+    restart_life: bool = False  # true when new tools arrive or the count was reset
+
+
+@router.get("/stock")
+async def stock(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Tools this shop holds and the cutting life left on each, from its quotes' usage."""
+    return {"tools": await stock_report(db, user.id, _catalog())}
+
+
+@router.put("/stock")
+async def put_stock(body: StockIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Set how many units of a library tool the shop holds."""
+    if not any(t.tool_id == body.tool_id and t.supplier == body.supplier for t in _catalog()):
+        raise HTTPException(status_code=404, detail="That tool is not in the tool library.")
+    await set_stock(db, user.id, body.tool_id, body.supplier, body.units_on_hand, body.restart_life)
+    return {"tools": await stock_report(db, user.id, _catalog())}
+
+
+@router.delete("/stock")
+async def delete_stock(tool_id: str, supplier: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await remove_stock(db, user.id, tool_id, supplier)
+    return {"tools": await stock_report(db, user.id, _catalog())}

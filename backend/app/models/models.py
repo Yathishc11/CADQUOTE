@@ -801,3 +801,19 @@ class ToolUsage(Base):
     regrind_cost_inr = Column(Float, nullable=False, default=0.0)
     edges_per_insert = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ShopToolStock(Base):
+    """Units of a tool a shop holds. Life used since ``counted_from`` comes from ``tool_usage``."""
+    __tablename__ = "shop_tool_stock"
+    __table_args__ = (UniqueConstraint("user_id", "tool_id", "supplier", name="uq_shop_tool_stock"),)
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    tool_id = Column(String(120), nullable=False)
+    supplier = Column(String(80), nullable=False)
+    units_on_hand = Column(Integer, nullable=False, default=1)
+    # Usage before this moment is ignored, so recounting stock restarts the life used.
+    counted_from = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

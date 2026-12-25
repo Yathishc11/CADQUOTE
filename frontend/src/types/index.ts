@@ -840,3 +840,23 @@ export interface QuoteAttachment {
   share_with_customer: boolean;
   created_at: string | null;
 }
+
+export interface ToolStockItem {
+  tool_id: string;
+  supplier: string;
+  in_library: boolean;
+  units_on_hand: number;
+  used_min: number;
+  series?: string;
+  kind?: string;
+  diameter_mm?: number;
+  life_min?: number;
+  regrinds?: number;
+  total_life_min?: number;
+  remaining_min?: number;
+  pending_this_grind_min?: number;
+  regrinds_done?: number;
+  units_to_buy?: number;
+  state?: 'ok' | 'low' | 'out';
+  counted_from?: string;
+}

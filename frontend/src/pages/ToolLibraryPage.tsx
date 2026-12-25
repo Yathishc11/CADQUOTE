@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Wrench } from 'lucide-react';
-import type { LibraryTool, ToolCoverageResponse, ToolLibraryResponse } from '@/types';
-import { getToolCoverage, getToolLibrary } from '@/services/api';
+import type { LibraryTool, ToolCoverageResponse, ToolLibraryResponse, ToolStockItem } from '@/types';
+import { getToolCoverage, getToolLibrary, getToolStock, removeToolStock, setToolStock } from '@/services/api';
 import { Field, Input, Select } from '@/components/ui';
 
 type SortKey = 'cost_per_min' | 'supplier' | 'price' | 'life' | 'total_life' | 'regrinds';
@@ -65,6 +65,12 @@ export default function ToolLibraryPage() {
   };
   const arrow = (k: SortKey) => (k === sortKey ? (sortDir === 1 ? ' ▲' : ' ▼') : '');
   const filtersOn = !!(supplierF || coatingF || lifeMin || lifeMax || priceMax);
+
+  const [stock, setStock] = useState<ToolStockItem[]>([]);
+  const stockKey = (t: { tool_id: string; supplier: string }) => `${t.supplier}|${t.tool_id}`;
+  const held = useMemo(() => new Set(stock.map(stockKey)), [stock]);
+  useEffect(() => { getToolStock().then(setStock).catch(() => setStock([])); }, []);
+  const addStock = (t: LibraryTool) => setToolStock({ tool_id: t.tool_id, supplier: t.supplier, units_on_hand: 1, restart_life: true }).then(setStock).catch(() => undefined);
 
   useEffect(() => {
     getToolCoverage().then(setCoverage).catch(() => setCoverage(null));
@@ -165,7 +171,8 @@ export default function ToolLibraryPage() {
                 <th className="cursor-pointer text-right" onClick={() => sortBy('life')}>Life / grind (min){arrow('life')}</th>
                 <th className="cursor-pointer text-right" onClick={() => sortBy('regrinds')}>Regrinds{arrow('regrinds')}</th>
                 <th className="cursor-pointer text-right" onClick={() => sortBy('total_life')}>Total life (min){arrow('total_life')}</th>
-                <th className="cursor-pointer px-4 text-right" onClick={() => sortBy('cost_per_min')}>₹/min{arrow('cost_per_min')}</th>
+                <th className="cursor-pointer text-right" onClick={() => sortBy('cost_per_min')}>₹/min{arrow('cost_per_min')}</th>
+                <th className="px-4 text-right">My stock</th>
               </tr>
             </thead>
             <tbody>
@@ -178,13 +185,62 @@ export default function ToolLibraryPage() {
                   <td className="text-right tabular-nums">{t.life_min}</td>
                   <td className="text-right tabular-nums">{t.regrinds}</td>
                   <td className="text-right tabular-nums">{t.total_life_min ?? Math.round(t.life_min * (1 + t.regrinds))}</td>
-                  <td className="px-4 text-right font-medium tabular-nums">{t.cost_per_min.toFixed(2)}</td>
+                  <td className="text-right font-medium tabular-nums">{t.cost_per_min.toFixed(2)}</td>
+                  <td className="px-4 text-right">
+                    {held.has(stockKey(t))
+                      ? <span className="text-xs text-ink-muted">In stock</span>
+                      : <button type="button" className="text-xs text-brand-600 hover:underline" onClick={() => addStock(t)}>Add</button>}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </section>
       )}
+
+
+      <section className="overflow-x-auto rounded-xl border border-edge bg-surface">
+        <div className="border-b border-edge px-4 py-3">
+          <h2 className="text-base font-semibold text-ink">My tool stock</h2>
+          <p className="mt-0.5 text-sm text-ink-muted">Tools you hold and the cutting life left on each. Life used comes from the quotes you create, and is counted from when you last restarted the count. It does not change a quote's price; each quote is still charged its share of the tool's life.</p>
+        </div>
+        {stock.length === 0 ? (
+          <p className="px-4 py-3 text-sm text-ink-muted">No tools in stock yet. Use Add in the table above to start tracking a tool.</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-ink-muted">
+              <tr><th className="px-4 py-2">Tool</th><th className="text-right">Units</th><th className="text-right">Life used (min)</th><th className="text-right">Life left (min)</th><th className="text-right">Left on this grind</th><th className="text-right">To buy</th><th>Status</th><th className="px-4" /></tr>
+            </thead>
+            <tbody>
+              {stock.map((t) => (
+                <tr key={stockKey(t)} className="border-t border-edge">
+                  <td className="px-4 py-2">{t.supplier} · {t.series ?? t.tool_id}{t.diameter_mm ? ` · Ø${t.diameter_mm}` : ''}{t.in_library ? '' : ' (no longer in library)'}</td>
+                  <td className="text-right">
+                    <input
+                      aria-label={`Units of ${t.tool_id}`}
+                      type="number" min={0} defaultValue={t.units_on_hand}
+                      className="w-16 rounded border border-edge bg-surface px-2 py-1 text-right text-sm"
+                      onBlur={(e) => {
+                        const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                        if (v !== t.units_on_hand) setToolStock({ tool_id: t.tool_id, supplier: t.supplier, units_on_hand: v }).then(setStock).catch(() => undefined);
+                      }}
+                    />
+                  </td>
+                  <td className="text-right tabular-nums">{t.used_min}</td>
+                  <td className="text-right tabular-nums">{t.remaining_min ?? '–'}</td>
+                  <td className="text-right tabular-nums">{t.pending_this_grind_min ?? '–'}</td>
+                  <td className="text-right tabular-nums">{t.units_to_buy ?? '–'}</td>
+                  <td className={t.state === 'out' ? 'text-red-700' : t.state === 'low' ? 'text-amber-700' : 'text-ink-muted'}>{t.state === 'out' ? 'Out' : t.state === 'low' ? 'Low' : t.state ? 'OK' : '–'}</td>
+                  <td className="px-4 text-right whitespace-nowrap">
+                    <button type="button" className="mr-3 text-xs text-brand-600 hover:underline" title="New tools arrived: count life from now" onClick={() => setToolStock({ tool_id: t.tool_id, supplier: t.supplier, units_on_hand: t.units_on_hand, restart_life: true }).then(setStock).catch(() => undefined)}>Restart count</button>
+                    <button type="button" className="text-xs text-red-700 hover:underline" onClick={() => removeToolStock(t.tool_id, t.supplier).then(setStock).catch(() => undefined)}>Remove</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
 
       {coverage && (
         <section className="rounded-xl border border-edge bg-surface p-4">

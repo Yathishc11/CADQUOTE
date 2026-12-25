@@ -12,6 +12,7 @@ import type {
   PricingRequest,
   ToolLibraryResponse,
   ToolCoverageResponse,
+  ToolStockItem,
   PricingResponse,
   BatchPricingRequest,
   BatchPricingResponse,
@@ -542,6 +543,33 @@ export const getToolLibrary = async (params: {
   try {
     const response = await api.get<ToolLibraryResponse>('/tools/library', { params });
     return response.data;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const getToolStock = async (): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.get<{ tools: ToolStockItem[] }>('/tools/stock');
+    return response.data.tools;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const setToolStock = async (body: { tool_id: string; supplier: string; units_on_hand: number; restart_life?: boolean }): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.put<{ tools: ToolStockItem[] }>('/tools/stock', body);
+    return response.data.tools;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const removeToolStock = async (tool_id: string, supplier: string): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.delete<{ tools: ToolStockItem[] }>('/tools/stock', { params: { tool_id, supplier } });
+    return response.data.tools;
   } catch (error) {
     return handleError(error as AxiosError);
   }
