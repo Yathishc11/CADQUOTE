@@ -23,6 +23,7 @@ from app.models.models import (
     PointsLedgerEntry,
     PointsWallet,
     Quote,
+    ToolUsage,
     QuoteAttachment,
     QuoteTemplate,
     StripeCheckoutCredit,
@@ -68,6 +69,7 @@ async def purge_user_data(db: AsyncSession, user: User) -> None:
         )
     await db.execute(sql_delete(QuoteAttachment).where(QuoteAttachment.user_id == user_id))
     await db.execute(sql_delete(QuoteTemplate).where(QuoteTemplate.user_id == user_id))
+    await db.execute(sql_delete(ToolUsage).where(ToolUsage.user_id == user_id))
     await db.execute(sql_delete(Quote).where(Quote.user_id == user_id))
     await db.execute(sql_delete(CADFile).where(CADFile.user_id == user_id))
     # Private Cost Master rows; only this user's (now deleted) quotes used them.

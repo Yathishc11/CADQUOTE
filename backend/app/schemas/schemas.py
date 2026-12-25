@@ -1,7 +1,7 @@
 """Pydantic schemas for API validation and serialization."""
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Optional, List
+from typing import Dict, Literal, Optional, List
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
@@ -356,6 +356,12 @@ class GeometryAnalysisResponse(BaseSchema):
     machining_direction_count: Optional[int] = Field(
         None, description="Distinct hole-axis directions from the exact B-rep (STEP only)"
     )
+    planar_area_cm2: Optional[float] = Field(
+        None, description="Total area of planar faces in cm2 from the exact B-rep (STEP only)"
+    )
+    brep_pocket_data: Optional[List[dict]] = Field(
+        None, description="Closed pockets from the exact B-rep: [{area_cm2, depth_mm, min_corner_radius_mm}]"
+    )
     brep_hole_data: Optional[List[dict]] = Field(
         None, description="Exact B-rep holes: [{diameter_mm, depth_mm, axis}]"
     )
@@ -410,6 +416,8 @@ class PricingOverrides(BaseModel):
     negotiation_buffer_pct: Optional[float] = Field(None, ge=0, le=100)
     tolerance_tier: Optional[Literal["general", "precision", "tight"]] = None
     lead_time_days: Optional[float] = Field(None, ge=0.5, le=365)
+    # Tools picked from the tool library, keyed "kind:diameter" (e.g. "end mill:12") -> tool_id.
+    tool_selections: Optional[Dict[str, str]] = None
 
 class PricingRequest(BaseModel):
     """Request for instant pricing."""

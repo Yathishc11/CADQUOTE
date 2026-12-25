@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import delete as sql_delete, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
@@ -17,7 +17,7 @@ from app.api.deps import get_current_user
 from app.models.models import (
     CADFile, GeometryAnalysis, Material, SurfaceFinish, 
     InspectionLevel, Quote, ProcessingStatus, QuoteStatus, User,
-    QuoteAttachment, QuoteTemplate,
+    QuoteAttachment, QuoteTemplate, ToolUsage,
 )
 from app.schemas.schemas import (
     PricingRequest, PricingResponse, BatchPricingRequest, BatchPricingResponse,
@@ -49,6 +49,7 @@ from app.services.quote import (
     QuoteRevisionConflict,
 )
 from app.services.storage import storage
+from app.services.tool_usage_store import record_quote_usage
 from app.services.document import generate_quote_document, ensure_quote_document
 from app.core.config import settings
 from app.services.billing import consume_points, InsufficientPointsError
@@ -466,6 +467,7 @@ async def create_combined_quotation(
     first_item = request.items[0]
     combined_lines: List[str] = []
     predicted_lines: List[Dict[str, Any]] = []
+    usage_lines: List[Dict[str, Any]] = []
     serialized_overrides = _serialize_pricing_overrides(request.pricing_overrides)
 
     combined_quote_points = settings.POINTS_COST_CREATE_QUOTE * len(request.items)
@@ -544,6 +546,10 @@ async def create_combined_quotation(
         total_price += Decimal(str(pricing_result.total_price))
         max_lead_time = max(max_lead_time, float(pricing_result.estimated_lead_time_days))
 
+        usage_lines.append({
+            "cad_file_id": cad_file.id,
+            "usage": ((pricing_result.details.get("tooling") or {}).get("tool_list") or {}).get("usage") or [],
+        })
         safe_filename = cad_file.original_filename.replace("|", "/")
         predicted_lines.append(
             {"cad_file_id": str(cad_file.id), "file_name": safe_filename,
@@ -641,6 +647,9 @@ async def create_combined_quotation(
     await link_quote_customer(db, quote, customer_id=request.customer_id)
 
     db.add(quote)
+    await db.flush()  # assigns quote.id for the tool-usage rows
+    await record_quote_usage(db, quote_id=quote.id, root_id=family_root_id(quote),
+                             user_id=current_user.id, lines=usage_lines)
     await db.commit()
     await db.refresh(quote)
     quote = await get_quote(db, current_user.id, quote.id)
@@ -949,6 +958,7 @@ async def delete_quotation(
     for attachment in attachments:
         await storage.delete(attachment.file_path)
         await db.delete(attachment)
+    await db.execute(sql_delete(ToolUsage).where(ToolUsage.quote_root_id == root_id))
     for version in family:
         await db.delete(version)
     await db.commit()

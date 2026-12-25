@@ -22,6 +22,7 @@ const QuoteBuilder = lazy(() => import('./pages/QuoteBuilder'));
 const QuoteList = lazy(() => import('./pages/QuoteList'));
 const QuoteDetail = lazy(() => import('./pages/QuoteDetail'));
 const CustomersPage = lazy(() => import('./pages/CustomersPage'));
+const ToolLibraryPage = lazy(() => import('./pages/ToolLibraryPage'));
 const CustomerDetail = lazy(() => import('./pages/CustomerDetail'));
 const AdminPricing = lazy(() => import('./pages/AdminPricing'));
 const BillingPage = lazy(() => import('./pages/BillingPage'));
@@ -101,6 +102,7 @@ function App() {
           <Route path="/quotes/:quoteId" element={app(<QuoteDetail />)} />
           <Route path="/quotes/:quoteId/edit" element={app(<QuoteBuilder />)} />
           <Route path="/customers" element={app(<CustomersPage />)} />
+          <Route path="/tools" element={app(<ToolLibraryPage />)} />
           <Route path="/customers/:customerId" element={app(<CustomerDetail />)} />
           <Route path="/settings" element={<Navigate to="/settings/account" replace />} />
           <Route path="/settings/account" element={app(<SettingsShell title="Account"><AccountSettings /></SettingsShell>)} />

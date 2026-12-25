@@ -53,6 +53,7 @@ from app.schemas.schemas import (
 from app.services.account import purge_user_data
 from app.services.billing import has_active_subscription
 from app.services.geometry import process_cad_file
+from app.services.tool_usage_store import ledger_forecast
 
 logger = logging.getLogger(__name__)
 
@@ -381,6 +382,16 @@ async def list_audit_events(
         items=[AdminSecurityEventItem.model_validate(row, from_attributes=True) for row in rows.scalars().all()],
         total=total,
     )
+
+
+@router.get("/tool-ledger")
+async def tool_ledger(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin_hidden),
+):
+    """Tool life consumed by all stored quotes and what replacing it will cost,
+    assuming every quote converts into an order."""
+    return await ledger_forecast(db)
 
 
 # ---------------------------------------------------------------------------

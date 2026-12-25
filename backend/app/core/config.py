@@ -182,6 +182,50 @@ class Settings(BaseSettings):
 
     # Transport / hosting
     FORCE_HTTPS: bool = False  # redirect http -> https at the app layer
+
+    # Feature-based cycle-time model (services/cutting.py).
+    #   off    - legacy blended-rate model only (default)
+    #   shadow - also compute the feature model and report it in the price
+    #            details beside the legacy figure; the price is NOT changed
+    #   on     - price machining time from the feature model (milling only)
+    # It runs on unvalidated starting cutting data, so use shadow to compare
+    # against real machining times before ever switching to on.
+    FEATURE_CYCLE_MODEL: str = "on"
+    # Optional JSON file with cited cutting data and calibrated machine values
+    # (see docs/CUTTING_MODEL.md and backend/data/cutting_model.example.json).
+    # A bad file is reported in the price details and logged; it never silently
+    # falls back to defaults.
+    FEATURE_MODEL_CONFIG: str = ""
+    # Safety floor: in "on" mode the feature model may not price machining below this
+    # share of the legacy cycle time. On synthetic parts it ran at 0.07-0.66 of legacy
+    # with no real timings to say which is right. 0 disables the floor.
+    FEATURE_MODEL_MIN_RATIO: float = 0.5
+    # Operator load/unload/indicate time charged per part for each setup (min).
+    # 8 is the long-standing default; one real reference part suggests it is high.
+    HANDLING_MIN_PER_SETUP: float = 8.0
+    # One-time non-standard fixture charge: one fixture when a part needs at least
+    # FIXTURE_MIN_SETUPS setups or is warp-prone, costing the fixture hours x machine rate
+    # per batch. FIXTURE_MODE: "rule" works the hours out from the part (setups, length,
+    # thin walls, warp, tolerance, 5-axis, batch size; see services/fixture.py, coefficients
+    # unverified), "flat" uses FIXTURE_HOURS for every part, "off" charges nothing.
+    FIXTURE_MIN_SETUPS: int = 3
+    FIXTURE_MODE: str = "rule"
+    FIXTURE_HOURS: float = 2.0  # used only in "flat" mode
+    # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
+    TOOL_CATALOG_PATH: str = ""
+    # The tool library shops browse and pick from. "db" = the tool_catalog table, loaded with
+    # `python -m app.manage import-tools <file.csv>`; a file path is also accepted (prices and tool life are
+    # assumptions marked "unverified"). Used for pricing only when a shop picks a tool on a quote,
+    # unless TOOL_CATALOG_PATH is set, which turns tool-list costing on for every quote.
+    TOOL_LIBRARY_PATH: str = "db"
+    # How a tool use is priced from the catalogue: "average" = typical cost of that feature across
+    # all suppliers' matching tools (default); "direct" = the single cheapest matching tool.
+    TOOL_COST_MODE: str = "average"
+    # Scrap allowance: off | shadow (reported, not charged) | on (charged on top of the risk factor).
+    SCRAP_MODEL: str = "shadow"
+    # Price from the pockets recognised in the B-rep. Off until the extractor has been checked
+    # against real STEP files; when off they are still reported in the price details.
+    USE_BREP_POCKETS: bool = True  # switched on Dec 2026 at the owner's request; still unchecked on real STEP files
     # Reverse proxies in front of the API that append to X-Forwarded-For
     # (docker-compose nginx = 1; nginx behind a cloud load balancer = 2;
     # 0 = trust no forwarding header and use the socket peer address).

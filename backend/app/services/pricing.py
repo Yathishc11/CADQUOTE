@@ -1,4 +1,5 @@
 """Rule-based CNC pricing engine with India-focused benchmark ranges."""
+import logging
 import math
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
@@ -18,6 +19,14 @@ from app.models.models import (
 from app.core.config import settings
 from app.services.dfm import analyze_dfm_metrics
 from app.services.threads import classify_threaded_holes
+from app.services.cutting import ConfigError, Hole, PartFeatures, Pocket, estimate_cycle, feature_tolerance_burden, get_config
+from app.services.requirements import apply_requirements
+from app.services.scrap import scrap_allowance, scrap_probability
+from app.services.fixture import fixture_hours as fixture_hours_for_part
+from app.services.tool_ledger import usage_from_tool_list
+from app.services.tooling import CatalogError, cost_tool_list, get_catalog
+
+logger = logging.getLogger(__name__)
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -107,10 +116,28 @@ class PricingInputs:
     # Exact B-rep face count (STEP + OCP only) — per-feature machining time.
     face_count: Optional[int] = None
 
+    # Area of planar faces in cm2 (STEP + OCP only); None = unknown, finishing then
+    # treats all area as curved (the slower, safer assumption).
+    planar_area_cm2: Optional[float] = None
+
+    # Per-feature requirements (hole tolerances, threads, pockets, Ra). Only entries a
+    # person has confirmed are used; see services/requirements.py.
+    feature_requirements: Optional[List[Dict[str, Any]]] = None
+
+    # Closed pockets recognised in the exact B-rep (STEP + OCP only).
+    brep_pockets: Optional[List[Dict[str, Any]]] = None
+
     # Manual override for the computed lead time — shop schedules vary in
     # ways the formula can't see (backlog, material on hand, holidays).
     lead_time_override_days: Optional[float] = None
 
+    # Exact B-rep holes ({diameter_mm, depth_mm, axis}); feeds the feature-based
+    # cycle model, which times each hole from its diameter AND depth.
+    brep_holes: Optional[List[Dict[str, Any]]] = None
+
+    # Tools a shop picked from the tool library: {"end mill:12": "<tool_id>"}. A picked tool
+    # is priced from its own price, life and regrinds instead of the feature average.
+    tool_selections: Optional[Dict[str, str]] = None
     # True when the rate is the shop's own (its catalog row or an explicit
     # quote override). Benchmark bands then only produce a warning: they exist
     # to tame legacy system seed data, not to overrule what a shop configured.
@@ -469,11 +496,86 @@ class PricingEngine:
 
         base_cycle_time_min = removal_time_min + feature_time_min + tool_change_time_min
 
+        # Feature-based model: times each feature from cutting mechanics. It
+        # always reports beside the legacy figure; it only changes the price in
+        # mode "on", and only for milling (the model does not cover turning).
+        feature_model_mode = str(getattr(settings, "FEATURE_CYCLE_MODEL", "off") or "off").lower()
+        feature_model_applied = False
+        feature_tool_uses: Optional[List[Dict[str, Any]]] = None
+        feature_operation_count: Optional[int] = None
+        legacy_base_cycle_time_min = base_cycle_time_min
+        if feature_model_mode in ("shadow", "on"):
+            if process_type == "turning":
+                details["feature_model"] = {
+                    "mode": feature_model_mode,
+                    "applied": False,
+                    "note": "Not applicable: the feature model covers milling only.",
+                }
+            else:
+                try:
+                    model_cfg = get_config(getattr(settings, "FEATURE_MODEL_CONFIG", ""))
+                except ConfigError as exc:
+                    # Never price from a half-understood config: report it and use the legacy model.
+                    logger.error("Feature model config unusable, using legacy cycle time: %s", exc)
+                    model_cfg = None
+                    details["feature_model"] = {"mode": feature_model_mode, "applied": False, "error": str(exc)}
+                if model_cfg is not None:
+                    req_report = apply_requirements(self._part_features(inputs), inputs.feature_requirements)
+                    fm = estimate_cycle(
+                        req_report.features,
+                        material_key,
+                        model_cfg.machine,
+                        tolerance_tier=(inputs.tolerance_tier or "general").lower(),
+                        data=model_cfg.cutting_data,
+                        confidence=model_cfg.confidence,
+                    )
+                    feature_tool_uses = fm["tool_uses"]
+                    feature_operation_count = sum(len(h["operations"]) for h in fm["holes"]) + 2 + len(fm["pockets"])
+                    feature_model_applied = feature_model_mode == "on"
+                    fm_total = float(fm["total_min"])
+                    details["feature_model"] = {
+                        **fm,
+                        "mode": feature_model_mode,
+                        "applied": feature_model_applied,
+                        "config_source": model_cfg.source,
+                        "provenance": dict(model_cfg.provenance),
+                        "legacy_base_cycle_min": round(legacy_base_cycle_time_min, 4),
+                        "ratio_to_legacy": round(fm_total / legacy_base_cycle_time_min, 3)
+                        if legacy_base_cycle_time_min > 0
+                        else None,
+                        "brep_pockets": list(inputs.brep_pockets or []),
+                        "brep_pockets_priced": bool(inputs.brep_pockets) and bool(getattr(settings, "USE_BREP_POCKETS", False)),
+                        "requirements_used": list(req_report.accepted),
+                        "requirements_ignored": list(req_report.ignored),
+                    }
+                    if feature_model_applied:
+                        base_cycle_time_min = fm_total
+                        # Floor: until the model is calibrated on real timings it may not
+                        # undercut the legacy estimate by more than this configured share.
+                        min_ratio = float(getattr(settings, "FEATURE_MODEL_MIN_RATIO", 0.0) or 0.0)
+                        floor_min = legacy_base_cycle_time_min * min_ratio
+                        floored = fm_total < floor_min
+                        if floored:
+                            base_cycle_time_min = floor_min
+                        details["feature_model"]["floor"] = {
+                            "min_ratio_to_legacy": min_ratio, "applied": floored,
+                            "model_total_min": round(fm_total, 4), "priced_min": round(base_cycle_time_min, 4),
+                            "note": "The model's time was raised to the floor because it is uncalibrated."
+                            if floored else "Model time was above the floor.",
+                        }
+
         # Tolerance tier slows cutting; DFM issues (thin walls, tool access)
         # slow it further via per-rule adjustments instead of a flat surcharge.
         tolerance = self.TOLERANCE_TIERS.get(
             (inputs.tolerance_tier or "general").lower(), self.TOLERANCE_TIERS["general"]
         )
+        # Tolerances given per feature drive inspection effort and lead time by what is
+        # actually toleranced (a reamed hole is checked with a gauge, not a CMM), instead of
+        # the whole-part tier.
+        fm_detail = details.get("feature_model") or {}
+        if feature_model_applied and fm_detail.get("tolerance_scope") == "feature":
+            burden = feature_tolerance_burden(fm_detail["tolerance_classes"])
+            tolerance = {**tolerance, **burden, "label": "Per feature (see feature_model.tolerance_classes)"}
         dfm_adjustments = self._dfm_cost_adjustments(dfm_analysis["issues"])
 
         # Setup count is needed here because every setup adds per-part
@@ -501,9 +603,11 @@ class PricingEngine:
             setup_basis = "complexity_estimate"
         number_of_setups = base_setups + int(dfm_adjustments["extra_setups"])
 
-        handling_time_min = 8.0 * number_of_setups
+        handling_time_min = _clamp(float(getattr(settings, "HANDLING_MIN_PER_SETUP", 8.0)), 0.0, 60.0) * number_of_setups
 
-        tolerance_time_multiplier = float(tolerance["machining_time_multiplier"])
+        # The feature model applies tolerance to finishing and holes only, so the
+        # legacy whole-part multiplier is dropped when it is in charge.
+        tolerance_time_multiplier = 1.0 if feature_model_applied else float(tolerance["machining_time_multiplier"])
         dfm_cycle_multiplier = 1.0 + _clamp(dfm_adjustments["cycle_time_pct"], 0.0, 40.0) / 100.0
         warp_prone = any(issue["code"] == "warp-risk" for issue in dfm_analysis["issues"])
         warp_skim_pct = self.WARP_CONTROL["skim_pct"] if warp_prone else 0.0
@@ -552,6 +656,7 @@ class PricingEngine:
             "tolerance_time_multiplier": round(tolerance_time_multiplier, 4),
             "dfm_cycle_multiplier": round(dfm_cycle_multiplier, 4),
             "cycle_time_min": round(cycle_time_min, 4),
+            "cycle_model": "feature" if feature_model_applied else "legacy",
             "machine_rate_per_hour": float(machine_rate_per_hour),
             "machining_cost_per_part": float(machining_cost),
         }
@@ -600,6 +705,11 @@ class PricingEngine:
             "cam_cost_total": float(cam_cost_total),
             "cam_cost_per_part": float(cam_cost_per_part),
             "batch_size": inputs.quantity,
+            "basis": "formula: setups, holes and surface area (judgement, not fitted to real programming logs)",
+            # Programming effort follows the number of operations to be programmed, not the
+            # length of the toolpath (toolpath length sets cutting time). Reported for
+            # calibration against real programming hours; it does not change the price.
+            "feature_operation_count": feature_operation_count,
         }
 
         # D. Tooling cost allocation
@@ -613,6 +723,32 @@ class PricingEngine:
         # a 20 h job eats tools regardless of feature count.
         tooling_wear_rate_per_hour = self.TOOLING_WEAR_PER_HOUR.get(material_key, 150.0)
         tooling_wear = (cycle_time_min / 60.0) * tooling_wear_rate_per_hour * inputs.quantity
+        tooling_basis = "legacy"
+        tool_list_costing: Optional[Dict[str, Any]] = None
+        if feature_tool_uses:
+            try:
+                catalog_path = getattr(settings, "TOOL_CATALOG_PATH", "") or (
+                    getattr(settings, "TOOL_LIBRARY_PATH", "") if inputs.tool_selections else ""
+                )
+                catalog = get_catalog(catalog_path)
+            except CatalogError as exc:
+                logger.error("Tool catalogue unusable, using legacy tooling cost: %s", exc)
+                catalog = None
+                details["tool_catalogue_error"] = str(exc)
+            if catalog:
+                # Tool-list costing: each tool's cutting minutes / its life x its price. It
+                # replaces the per-hole and complexity guesses; the fixed per-material base and
+                # DFM special-tooling stay. Tools missing from the catalogue use the legacy rate.
+                tool_list_costing = cost_tool_list(
+                    feature_tool_uses, catalog, material_key, tooling_wear_rate_per_hour,
+                    mode=getattr(settings, "TOOL_COST_MODE", "average"),
+                    selections=inputs.tool_selections,
+                )
+                # Tool life this order will use, per tool and supplier, for the tool-life ledger.
+                tool_list_costing["usage"] = usage_from_tool_list(tool_list_costing, inputs.quantity)
+                tooling_wear = tool_list_costing["per_part_inr"] * inputs.quantity
+                tooling_feature_add = dfm_adjustments["tooling_add"]
+                tooling_basis = "tool_list"
         tooling_total = _to_decimal(tooling_base + tooling_feature_add + tooling_wear)
         tooling_per_part = tooling_total / _to_decimal(max(inputs.quantity, 1))
 
@@ -621,7 +757,23 @@ class PricingEngine:
             "tooling_wear_per_hour": tooling_wear_rate_per_hour,
             "tooling_wear_total": round(tooling_wear, 2),
             "tooling_cost_per_part": float(tooling_per_part),
+            "basis": tooling_basis,
         }
+        if tool_list_costing is not None:
+            details["tooling"]["tool_list"] = tool_list_costing
+        elif feature_tool_uses:
+            # Catalogue costing is off for this quote, so the price above is the legacy figure.
+            # Still list the tools this part needs (not charged) so the shop can pick one;
+            # picking a tool switches this quote to tool-list costing.
+            try:
+                preview_catalog = get_catalog(getattr(settings, "TOOL_LIBRARY_PATH", ""))
+                if preview_catalog:
+                    details["tooling"]["tool_list_preview"] = cost_tool_list(
+                        feature_tool_uses, preview_catalog, material_key, tooling_wear_rate_per_hour,
+                        mode=getattr(settings, "TOOL_COST_MODE", "average"),
+                    )
+            except CatalogError as exc:
+                logger.warning("Tool preview unavailable: %s", exc)
 
         # D2. NRE: process/fixture engineering on jobs complex enough to need
         # it (many setups or 5-axis work). Amortized across the batch.
@@ -636,6 +788,47 @@ class PricingEngine:
             "nre_total": float(nre_total),
             "nre_cost_per_part": float(nre_per_part),
         }
+
+        # D2b. Non-standard fixture: one per batch when the part needs many setups
+        # or is warp-prone (soft jaws / custom clamp). Hours are a placeholder.
+        fixture_min_setups = int(getattr(settings, "FIXTURE_MIN_SETUPS", 3))
+        fixture_mode = str(getattr(settings, "FIXTURE_MODE", "rule") or "rule").lower()
+        fixture_reasons = []
+        if number_of_setups >= fixture_min_setups:
+            fixture_reasons.append(f"{number_of_setups} setups")
+        if warp_prone:
+            fixture_reasons.append("warp risk")
+        fixture_breakdown = None
+        if fixture_mode == "off":
+            fixture_hours = 0.0
+        elif fixture_mode == "flat":
+            fixture_hours = max(0.0, float(getattr(settings, "FIXTURE_HOURS", 0.0) or 0.0))
+        else:
+            fixture_breakdown = fixture_hours_for_part(
+                setups=number_of_setups,
+                longest_cm=max(inputs.bbox_x_cm, inputs.bbox_y_cm, inputs.bbox_z_cm),
+                min_wall_mm=inputs.min_wall_thickness_mm,
+                warp_prone=warp_prone,
+                tolerance_tier=inputs.tolerance_tier or "general",
+                machine_type=machine_type,
+                quantity=inputs.quantity,
+            )
+            fixture_hours = fixture_breakdown["hours"]
+        fixture_count = 1 if (fixture_hours > 0 and fixture_reasons) else 0
+        fixture_total = _to_decimal(fixture_hours * fixture_count) * machine_rate_per_hour
+        fixture_per_part = fixture_total / _to_decimal(max(inputs.quantity, 1))
+        details["fixture"] = {
+            "fixture_count": fixture_count,
+            "fixture_hours": fixture_hours if fixture_count else 0.0,
+            "fixture_total": float(fixture_total),
+            "fixture_cost_per_part": float(fixture_per_part),
+            "reasons": fixture_reasons if fixture_count else [],
+            "basis": ("hours worked out from the part x machine rate (coefficients unverified)"
+                      if fixture_breakdown else "assumed hours x machine rate (unverified)"),
+            "mode": fixture_mode,
+        }
+        if fixture_breakdown and fixture_count:
+            details["fixture"]["hours_breakdown"] = fixture_breakdown
 
         # D3. Warp control: stress relief is one furnace/oven cycle per batch.
         warp_stress_relief_total = _to_decimal(self.WARP_CONTROL["stress_relief_inr"] if warp_prone else 0.0)
@@ -728,6 +921,32 @@ class PricingEngine:
             "lead_time_add_days": float(tolerance["lead_time_add_days"]),
         }
 
+        # Scrap allowance from risk drivers (see services/scrap.py). Shadow reports it; "on" charges it.
+        scrap_mode = str(getattr(settings, "SCRAP_MODEL", "shadow") or "shadow").lower()
+        scrap_cost = _to_decimal(0)
+        if scrap_mode in ("shadow", "on"):
+            tier_key = (inputs.tolerance_tier or "general").lower()
+            ratios = [
+                float(h["depth_mm"]) / float(h["diameter_mm"])
+                for h in (inputs.brep_holes or [])
+                if h.get("depth_mm") and h.get("diameter_mm")
+            ]
+            sp = scrap_probability(
+                material_key, tier_key, number_of_setups, inputs.min_wall_thickness_mm,
+                max(ratios) if ratios else None, thread_count, warp_prone,
+                quantity=inputs.quantity,
+                complexity_norm=complexity_norm,
+                removal_fraction=_clamp(1.0 - float(inputs.removal_ratio or 0.0), 0.0, 1.0),
+                cycle_hours=cycle_time_min / 60.0,
+                tolerance_classes=fm_detail.get("tolerance_classes") if fm_detail.get("tolerance_scope") == "feature" else None,
+            )
+            variable_cost = float(material_cost + machining_cost + tooling_per_part)
+            sa = scrap_allowance(inputs.quantity, sp["probability"], variable_cost)
+            details["scrap"] = {"mode": scrap_mode, "charged": scrap_mode == "on", **sp, **sa,
+                                "note": "Coefficients are engineering judgement until blended with logged scrap."}
+            if scrap_mode == "on":
+                scrap_cost = _to_decimal(sa["cost_per_good_part"])
+
         # Core manufacturing subtotal per part
         direct_cost_per_part = (
             material_cost
@@ -736,9 +955,11 @@ class PricingEngine:
             + cam_cost_per_part
             + tooling_per_part
             + nre_per_part
+            + fixture_per_part
             + warp_stress_relief_per_part
             + finish_cost
             + inspection_cost
+            + scrap_cost
         )
 
         details["manufacturing_charges"] = {
@@ -962,7 +1183,7 @@ class PricingEngine:
             material_cost=round_price(material_cost),
             machining_cost=round_price(
                 machining_cost + setup_cost_per_part + cam_cost_per_part + tooling_per_part
-                + nre_per_part + warp_stress_relief_per_part
+                + nre_per_part + fixture_per_part + warp_stress_relief_per_part
             ),
             finish_cost=round_price(finish_cost),
             inspection_cost=round_price(inspection_cost),
@@ -992,6 +1213,40 @@ class PricingEngine:
         length_cm = dims[best_axis]
         diameter_cm = max(d for i, d in enumerate(dims) if i != best_axis)
         return diameter_cm, length_cm
+
+    def _part_features(self, inputs: PricingInputs) -> PartFeatures:
+        """Measured geometry as the feature model's input. Prefers exact B-rep holes."""
+        holes: List[Hole] = []
+        if inputs.brep_holes:
+            for h in inputs.brep_holes:
+                try:
+                    holes.append(Hole(float(h["diameter_mm"]), float(h.get("depth_mm") or 0) or None))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        elif inputs.hole_diameters_mm:
+            holes = [Hole(float(d), None) for d in inputs.hole_diameters_mm if d and d > 0]
+        elif inputs.hole_count:
+            # Holes counted from a mesh with no fitted diameters: assume a mid-size hole.
+            holes = [Hole(6.0, None) for _ in range(int(inputs.hole_count))]
+        pockets: List[Pocket] = []
+        if inputs.brep_pockets and getattr(settings, "USE_BREP_POCKETS", False):
+            for pk in inputs.brep_pockets:
+                try:
+                    pockets.append(Pocket(
+                        area_cm2=float(pk["area_cm2"]), depth_mm=float(pk["depth_mm"]),
+                        min_corner_radius_mm=float(pk["min_corner_radius_mm"]) if pk.get("min_corner_radius_mm") else None,
+                        perimeter_mm=float(pk["perimeter_mm"]) if pk.get("perimeter_mm") else None))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return PartFeatures(
+            pockets=tuple(pockets),
+            volume_cm3=float(inputs.volume_cm3),
+            surface_area_cm2=float(inputs.surface_area_cm2),
+            bbox_cm=(float(inputs.bbox_x_cm), float(inputs.bbox_y_cm), float(inputs.bbox_z_cm)),
+            holes=tuple(holes),
+            face_count=int(inputs.face_count) if inputs.face_count else None,
+            planar_area_cm2=float(inputs.planar_area_cm2) if inputs.planar_area_cm2 is not None else None,
+        )
 
     def _hole_feature_seconds(
         self,
@@ -1216,7 +1471,9 @@ async def calculate_pricing(
     system default is used, which keeps existing callers working.
     """
     from app.services.catalog import resolve_machine_rate
+    from app.services.tool_catalog_store import ensure_db_catalog
 
+    await ensure_db_catalog(db)
     machine_rate = await resolve_machine_rate(db, user_id)
 
     # The quote builder's Machining Process dropdown names a catalog row by id.
@@ -1288,6 +1545,7 @@ async def calculate_pricing(
     shop_material_rate = getattr(material, "user_id", None) is not None
 
     applied_overrides: Dict[str, Any] = {}
+    tool_selections: Optional[Dict[str, str]] = None
     if machine_rate is not None and selected_machine_id and str(machine_rate.id) == str(selected_machine_id):
         applied_overrides["machine_rate_id"] = str(machine_rate.id)
     if pricing_overrides:
@@ -1416,6 +1674,10 @@ async def calculate_pricing(
             lead_time_override_days = float(pricing_overrides["lead_time_days"])
             applied_overrides["lead_time_days"] = lead_time_override_days
 
+        if pricing_overrides.get("tool_selections"):
+            tool_selections = {str(k): str(v) for k, v in pricing_overrides["tool_selections"].items() if v}
+            applied_overrides["tool_selections"] = tool_selections
+
     # Optional explicit margin_factor function arg, preserved for compatibility.
     if margin_factor is not None:
         vendor_margin_pct = max(0.0, (float(margin_factor) - 1.0) * 100.0)
@@ -1435,6 +1697,8 @@ async def calculate_pricing(
         machining_direction_count=getattr(geometry, "machining_direction_count", None),
         solid_count=getattr(geometry, "solid_count", None),
         face_count=getattr(geometry, "face_count", None),
+        planar_area_cm2=getattr(geometry, "planar_area_cm2", None),
+        brep_pockets=getattr(geometry, "brep_pocket_data", None),
         min_wall_thickness_mm=geometry.min_wall_thickness,
         triangle_count=geometry.triangle_count,
         material_name=material.name,
@@ -1474,6 +1738,8 @@ async def calculate_pricing(
         min_order_value=min_order_value,
         tolerance_tier=(tolerance_tier or "general").lower(),
         lead_time_override_days=lead_time_override_days,
+        brep_holes=getattr(geometry, "brep_hole_data", None),
+        tool_selections=tool_selections,
         shop_machine_rate=shop_machine_rate,
         shop_material_rate=shop_material_rate,
     )

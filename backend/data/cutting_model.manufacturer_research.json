@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "provenance": {
+    "note": "Candidate cutting data taken from 'CNC Cutting Data Reference: Verified Research' (research edition 23 Dec 2026), which cites manufacturer catalogues. Values here were copied from that document and have NOT been checked by us against the catalogue PDFs, so every entry stays status 'unverified'. They are manufacturer STARTING data for specific tool families, not shop-proven speeds; the model's toolpath_efficiency (calibration) is what scales them to real machining.",
+    "selection_rule": "Where the catalogue prints a min/max range, the MINIMUM is used (conservative for quoting). It is not a published start value. Where several material rows map to one family, the lowest start across them is used because the document does not define the sub-groups.",
+    "sources": {
+      "S2": "Sandvik Solid Round Tools 2020, pp. A187-A188 (CoroMill Plura roughing) - not used for values below; listed as the optimistic alternative",
+      "S3": "Sandvik CoroPak 2005.1, pp. A228-A234, kc1 and mc (older edition than the 2019.2 turning tables)",
+      "K1": "Kennametal Master Catalogue 2023 Metric, Solid Carbide End Milling (KenCut AL, N1)",
+      "K2": "Kennametal Innovations 2021/02 Metric, HARVI I TE (P1, M1, S1)",
+      "K4": "Kennametal Master Catalogue metric, HP Beyond B21_HP carbide drill, p. G26"
+    },
+    "known_gaps": [
+      "Wrought aluminium (6061/7075): no published mc, so the fixed kc is used. Do not borrow the cast-aluminium 0.25.",
+      "Aluminium drilling: no manufacturer row in the document; built-in values kept.",
+      "Finishing speed (vc_finish) and flute counts: not in the document; built-in values kept.",
+      "Brass, copper, plastics: not covered; built-in values kept.",
+      "fz is stored per mm of cutter diameter. The catalogue lookup is slightly sub-linear (HARVI 0.0065/mm at 4 mm falling to 0.005/mm at 25 mm), so large cutters are over-estimated by up to about 30 %.",
+      "The Sandvik rake-angle correction to kc is not applied."
+    ]
+  },
+  "cutting_data": {
+    "aluminum": {
+      "vc_rough": 500,
+      "vc_finish": 400,
+      "fz_rough_per_mm": 0.007,
+      "vc_drill": 120,
+      "fn_drill_per_mm": 0.025,
+      "kc": 700,
+      "flutes": 3,
+      "source": "CITED: vc_rough = KenCut AL N1 range minimum 500 (range 500-2000), fz = KenCut AL N1 0.070 mm/tooth at 10 mm (K1). BUILT-IN, not cited: vc_finish, vc_drill, fn_drill, kc, flutes. No mc published for wrought aluminium, so fixed kc is used.",
+      "status": "unverified"
+    },
+    "steel": {
+      "vc_rough": 150,
+      "vc_finish": 180,
+      "fz_rough_per_mm": 0.0067,
+      "vc_drill": 120,
+      "fn_drill_per_mm": 0.016,
+      "kc": 1700,
+      "kc1": 1700,
+      "mc": 0.25,
+      "flutes": 4,
+      "source": "CITED: vc_rough = HARVI I TE P1 range minimum 150 (range 150-200), fz 0.067 at 10 mm, 4-flute (K2); vc_drill = lowest B21_HP start across P1-P4 (120), fn = lowest range minimum at 10 mm across P1-P4 (0.16) (K4); kc1 1700 and mc 0.25 = CoroPak 2005.1 CMC 02.1/01.3 (S3). BUILT-IN: vc_finish, fixed kc fallback.",
+      "status": "unverified"
+    },
+    "stainless": {
+      "vc_rough": 90,
+      "vc_finish": 110,
+      "fz_rough_per_mm": 0.0067,
+      "vc_drill": 60,
+      "fn_drill_per_mm": 0.013,
+      "kc": 2200,
+      "kc1": 2000,
+      "mc": 0.21,
+      "flutes": 4,
+      "source": "CITED: vc_rough = HARVI I TE M1 range minimum 90 (range 90-115), fz 0.067 at 10 mm, 4-flute (K2); vc_drill = lowest B21_HP start across M1-M3 (60), fn = lowest range minimum at 10 mm (0.13) (K4); kc1 2000 and mc 0.21 = CoroPak 2005.1 austenitic CMC 05.21 (S3; the 2019.2 turning table gives 1800 for the same class). BUILT-IN: vc_finish, fixed kc fallback.",
+      "status": "unverified"
+    },
+    "titanium": {
+      "vc_rough": 50,
+      "vc_finish": 60,
+      "fz_rough_per_mm": 0.0067,
+      "vc_drill": 20,
+      "fn_drill_per_mm": 0.007,
+      "kc": 1500,
+      "kc1": 1400,
+      "mc": 0.23,
+      "flutes": 4,
+      "source": "CITED: vc_rough = HARVI I TE S1 range minimum 50 (range 50-90; the heat-resistant row, not titanium-specific), fz 0.067 at 10 mm, 4-flute (K2); vc_drill = lowest B21_HP start across S1/S2/S4 (20), fn = lowest range minimum at 10 mm (0.07) (K4); kc1 1400 and mc 0.23 = CoroPak 2005.1 CMC 23.21/23.22 (S3). BUILT-IN: vc_finish, fixed kc fallback.",
+      "status": "unverified"
+    }
+  }
+}
