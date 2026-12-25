@@ -47,21 +47,21 @@ export default function ToolLibraryPage() {
 
       <section className="grid gap-3 rounded-xl border border-edge bg-surface p-4 sm:grid-cols-4">
         <Field label="Tool">
-          <Select value={kind} onChange={(e) => setKind(e.target.value)}>
+          {(props) => <Select {...props} value={kind} onChange={(e) => setKind(e.target.value)}>
             {KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-          </Select>
+          </Select>}
         </Field>
         <Field label="Diameter (mm)">
-          <Input type="number" min="0.1" step="0.1" value={dia} onChange={(e) => setDia(e.target.value)} />
+          {(props) => <Input {...props} type="number" min="0.1" step="0.1" value={dia} onChange={(e) => setDia(e.target.value)} />}
         </Field>
         <Field label="Material">
-          <Select value={material} onChange={(e) => setMaterial(e.target.value)}>
+          {(props) => <Select {...props} value={material} onChange={(e) => setMaterial(e.target.value)}>
             {MATERIALS.map((m) => <option key={m.v} value={m.v}>{m.l}</option>)}
-          </Select>
+          </Select>}
         </Field>
         {kind === 'tap' && (
           <Field label="Thread">
-            <Input placeholder="M6" value={thread} onChange={(e) => setThread(e.target.value)} />
+            {(props) => <Input {...props} placeholder="M6" value={thread} onChange={(e) => setThread(e.target.value)} />}
           </Field>
         )}
       </section>
