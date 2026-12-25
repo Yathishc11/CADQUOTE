@@ -37,5 +37,5 @@ Tool cost = cutting minutes / `life_min` x `price_inr`. Cheapest per minute amon
 material group wins. A tool the catalogue lacks is costed at a flat per-hour wear rate instead, so gaps cost accuracy,
 not correctness. A short, honest catalogue is better than a long guessed one.
 
-Save the result as `backend/data/tool_catalog.csv`, set `TOOL_CATALOG_PATH=/app/data/tool_catalog.csv`, and commit it
+Save the result as a CSV outside the repo and load it with `python -m app.manage import-tools <file.csv>`; do not commit supplier data
 only if the prices are not confidential.

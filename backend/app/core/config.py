@@ -214,7 +214,7 @@ class Settings(BaseSettings):
     # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
     TOOL_CATALOG_PATH: str = ""
     # The tool library shops browse and pick from. "db" = the tool_catalog table, loaded with
-    # `python -m app.manage import-tools <file.csv>`; a file path is also accepted (data/tool_catalog.csv, prices and tool life are
+    # `python -m app.manage import-tools <file.csv>`; a file path is also accepted (prices and tool life are
     # assumptions marked "unverified"). Used for pricing only when a shop picks a tool on a quote,
     # unless TOOL_CATALOG_PATH is set, which turns tool-list costing on for every quote.
     TOOL_LIBRARY_PATH: str = "db"
