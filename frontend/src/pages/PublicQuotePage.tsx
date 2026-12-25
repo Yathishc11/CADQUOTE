@@ -140,7 +140,7 @@ const PublicQuotePage = () => {
             <div>
               <p className="font-semibold text-emerald-900 dark:text-emerald-300">Quote accepted</p>
               <p className="mt-0.5 text-sm text-emerald-800 dark:text-emerald-300">
-                {quote.seller.company_name} has been notified and will follow up on the order
+                Your acceptance has been recorded and {quote.seller.company_name} can see it in their quotes. They will follow up on the order
                 {quote.responded_at ? ` · ${formatDate(quote.responded_at)}` : ''}.
               </p>
             </div>
@@ -297,7 +297,7 @@ const PublicQuotePage = () => {
           <Card>
             <h2 className="text-lg font-semibold text-ink">Respond to this quote</h2>
             <p className="mt-1 text-sm text-ink-secondary">
-              Accepting notifies {quote.seller.company_name} that you want to proceed with the order.
+              Your response is recorded on this quote and shown to {quote.seller.company_name}, so they know whether to proceed with the order.
             </p>
             <Textarea
               value={note}

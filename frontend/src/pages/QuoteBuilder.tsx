@@ -247,9 +247,13 @@ const QuoteBuilder = () => {
   const [surfaceFinishId, setSurfaceFinishId] = useState<string | null>(null);
   const [inspectionLevelId, setInspectionLevelId] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [customerName, setCustomerName] = useState(user?.full_name ?? '');
-  const [customerEmail, setCustomerEmail] = useState(user?.email ?? '');
-  const [customerCompany, setCustomerCompany] = useState(user?.company_name ?? '');
+  // The customer is the person the quote is FOR. These used to start as the
+  // signed-in shop owner's own name/email/company, so an unedited first quote
+  // went out "Prepared for" the seller. They start empty; edit mode fills them
+  // from the quote being edited.
+  const [customerName, setCustomerName] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [customerCompany, setCustomerCompany] = useState('');
   const [pickedCustomer, setPickedCustomer] = useState<Customer | null>(null);
   const [notes, setNotes] = useState('');
 
@@ -261,9 +265,9 @@ const QuoteBuilder = () => {
     surfaceFinishId: null,
     inspectionLevelId: null,
     quantity: 1,
-    customerName: user?.full_name ?? '',
-    customerEmail: user?.email ?? '',
-    customerCompany: user?.company_name ?? '',
+    customerName: '',
+    customerEmail: '',
+    customerCompany: '',
     notes: '',
   });
   const [pricing, setPricing] = useState<PricingResponse | null>(null);
@@ -296,6 +300,7 @@ const QuoteBuilder = () => {
   const [error, setError] = useState<string | null>(null);
   const [useQuoteSpecificPricing, setUseQuoteSpecificPricing] = useState(false);
   const [pricingOverrides, setPricingOverrides] = useState<PricingOverrides>({});
+  const [machineRateId, setMachineRateId] = useState<string | null>(null);
   const [toleranceTier, setToleranceTier] = useState<ToleranceTier>('general');
   const [toolSelections, setToolSelections] = useState<Record<string, string>>({});
   const [rfqCommercialForm, setRfqCommercialForm] = useState<RFQCommercialFormState>(
@@ -311,14 +316,20 @@ const QuoteBuilder = () => {
   );
 
   const pricingOverridesPayload = useMemo(() => {
-    const base = buildPricingOverridesPayload(useQuoteSpecificPricing, pricingOverrides);
-    // Tolerance always applies to pricing, independent of the override toggle.
-    const withTools = Object.keys(toolSelections).length > 0 ? { tool_selections: toolSelections } : {};
-    if (toleranceTier === 'general') {
-      return Object.keys(withTools).length > 0 ? { ...(base ?? {}), ...withTools } : base;
+    let payload = buildPricingOverridesPayload(useQuoteSpecificPricing, pricingOverrides);
+    // Tolerance, the chosen machine and picked tools always apply to pricing,
+    // independent of the override toggle.
+    if (toleranceTier !== 'general') {
+      payload = { ...(payload ?? {}), tolerance_tier: toleranceTier };
     }
-    return { ...(base ?? {}), ...withTools, tolerance_tier: toleranceTier };
-  }, [useQuoteSpecificPricing, pricingOverrides, toleranceTier, toolSelections]);
+    if (machineRateId) {
+      payload = { ...(payload ?? {}), machine_rate_id: machineRateId };
+    }
+    if (Object.keys(toolSelections).length > 0) {
+      payload = { ...(payload ?? {}), tool_selections: toolSelections };
+    }
+    return payload;
+  }, [useQuoteSpecificPricing, pricingOverrides, toleranceTier, machineRateId, toolSelections]);
 
   const handlePricingOverridePatch = useCallback((patch: PricingOverrides) => {
     setUseQuoteSpecificPricing(true);
@@ -408,9 +419,9 @@ const QuoteBuilder = () => {
             surfaceFinishId: first.surfaceFinishId,
             inspectionLevelId: first.inspectionLevelId,
             quantity: first.quantity,
-            customerName: existingQuote.customer_name ?? user?.full_name ?? '',
-            customerEmail: existingQuote.customer_email ?? user?.email ?? '',
-            customerCompany: existingQuote.customer_company ?? user?.company_name ?? '',
+            customerName: existingQuote.customer_name ?? '',
+            customerEmail: existingQuote.customer_email ?? '',
+            customerCompany: existingQuote.customer_company ?? '',
             notes: existingQuote.notes ?? '',
           });
 
@@ -439,9 +450,9 @@ const QuoteBuilder = () => {
             surfaceFinishId: existingQuote.surface_finish.id,
             inspectionLevelId: existingQuote.inspection_level.id,
             quantity: existingQuote.quantity,
-            customerName: existingQuote.customer_name ?? user?.full_name ?? '',
-            customerEmail: existingQuote.customer_email ?? user?.email ?? '',
-            customerCompany: existingQuote.customer_company ?? user?.company_name ?? '',
+            customerName: existingQuote.customer_name ?? '',
+            customerEmail: existingQuote.customer_email ?? '',
+            customerCompany: existingQuote.customer_company ?? '',
             notes: existingQuote.notes ?? '',
           });
 
@@ -517,22 +528,6 @@ const QuoteBuilder = () => {
       cancelled = true;
     };
   }, [editQuoteId, user]);
-
-  useEffect(() => {
-    if (!user) {
-      return;
-    }
-
-    setCustomerName((prev) => prev || user.full_name);
-    setCustomerEmail((prev) => prev || user.email);
-    setCustomerCompany((prev) => prev || user.company_name);
-    setConfig((prev) => ({
-      ...prev,
-      customerName: prev.customerName || user.full_name,
-      customerEmail: prev.customerEmail || user.email,
-      customerCompany: prev.customerCompany || user.company_name,
-    }));
-  }, [user]);
 
   const hasCompleteConfig = useCallback((cfg: EffectiveConfig) => {
     return Boolean(cfg.materialId && cfg.surfaceFinishId && cfg.inspectionLevelId && cfg.quantity > 0);
@@ -1367,6 +1362,8 @@ const QuoteBuilder = () => {
                 onQuoteSpecificPricingEnabledChange={setUseQuoteSpecificPricing}
                 pricingOverrides={pricingOverrides}
                 onPricingOverridesChange={setPricingOverrides}
+                machineRateId={machineRateId}
+                onMachineRateChange={setMachineRateId}
                 onMaterialChange={(id) => setConfig((p) => ({ ...p, materialId: id }))}
                 onSurfaceFinishChange={(id) => setConfig((p) => ({ ...p, surfaceFinishId: id }))}
                 onInspectionLevelChange={(id) => setConfig((p) => ({ ...p, inspectionLevelId: id }))}
@@ -1665,6 +1662,8 @@ const QuoteBuilder = () => {
                 onQuoteSpecificPricingEnabledChange={setUseQuoteSpecificPricing}
                 pricingOverrides={pricingOverrides}
                 onPricingOverridesChange={setPricingOverrides}
+                machineRateId={machineRateId}
+                onMachineRateChange={setMachineRateId}
                 onMaterialChange={(id) => {
                   if (configureIndividually) {
                     if (!activeMultiFileId) return;

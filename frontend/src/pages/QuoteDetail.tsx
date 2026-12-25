@@ -78,7 +78,6 @@ const QuoteDetail = () => {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [hasPreviewed, setHasPreviewed] = useState(false);
   const [marking, setMarking] = useState<'accept' | 'decline' | null>(null);
   const [markNote, setMarkNote] = useState('');
   const [markSaving, setMarkSaving] = useState(false);
@@ -99,7 +98,6 @@ const QuoteDetail = () => {
         }
         return null;
       });
-      setHasPreviewed(false);
       
       try {
         const data = await getQuote(quoteId);
@@ -139,18 +137,14 @@ const QuoteDetail = () => {
 
   const handleDownloadPDF = async () => {
     if (!quote) return;
-    if (!hasPreviewed) {
-      setActionError('Please preview the quote before downloading.');
-      return;
-    }
 
+    // Download used to be refused until the owner had opened the preview on
+    // this visit. Generating here gives the same freshness guarantee (the PDF
+    // reflects the current quote) without the extra step.
     setActionError(null);
     setGenerating(true);
     try {
-      if (!quote.pdf_path) {
-        await generateQuotePDF(quote.id);
-      }
-
+      await generateQuotePDF(quote.id);
       await downloadQuotePDF(quote.id, quote.quote_number);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to generate PDF');
@@ -226,7 +220,6 @@ const QuoteDetail = () => {
         return objectUrl;
       });
       setPreviewVisible(true);
-      setHasPreviewed(true);
       requestAnimationFrame(() => {
         previewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
@@ -321,7 +314,8 @@ const QuoteDetail = () => {
         </div>
         
         <div className="flex flex-wrap gap-2 sm:gap-3">
-          {!isSuperseded && (
+          {/* A customer response is final; the server refuses revisions (409). */}
+          {!isSuperseded && !hasResponse && (
             <Link
               to={`/quotes/${quote.id}/edit`}
               className={buttonClasses('secondary', 'md')}
@@ -396,7 +390,7 @@ const QuoteDetail = () => {
       </div>
 
       {/* Validity warning + re-quote action */}
-      {isExpired && !isSuperseded && (
+      {isExpired && !isSuperseded && !hasResponse && (
         <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center gap-3">
           <div className="flex items-start gap-3 flex-1">
             <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
@@ -905,11 +899,6 @@ const QuoteDetail = () => {
               )}
               Download PDF Quote
             </button>
-            {!hasPreviewed && (
-              <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg p-2">
-                Preview is required before download.
-              </p>
-            )}
           </div>
         </div>
       </div>
