@@ -7,12 +7,14 @@ not — can escalate a user to admin.
     python -m app.manage list-admins
     python -m app.manage grant-admin owner@example.com
     python -m app.manage grant-admin owner@example.com --verify --pro   # local testing
+    python -m app.manage set-password owner@example.com   # asks for the new password
     python -m app.manage revoke-admin owner@example.com
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import sys
 from datetime import datetime
 
@@ -116,6 +118,39 @@ async def set_role(email: str, role: str, *, assume_yes: bool, verify: bool = Fa
     return 0
 
 
+async def set_password(email: str) -> int:
+    """Reset an account's password from the shell (the emailed reset link needs working mail)."""
+    from app.core.security import get_password_hash, push_password_history, validate_password_strength
+
+    async with async_session_maker() as session:
+        user = await _find_user(session, email)
+        if user is None:
+            print(f"No account found for {email!r}.", file=sys.stderr)
+            return 1
+        new = getpass.getpass("New password: ")
+        if new != getpass.getpass("Repeat it: "):
+            print("The two entries differ. Nothing changed.", file=sys.stderr)
+            return 1
+        problem = validate_password_strength(new, email=user.email, full_name=user.full_name)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
+        user.password_history = push_password_history(user.hashed_password, user.password_history)
+        user.hashed_password = get_password_hash(new)
+        user.password_changed_at = datetime.utcnow()
+        # End any open session and clear lockouts so the new password works at once.
+        user.session_id = None
+        user.session_started_at = None
+        user.refresh_token_hash = None
+        user.refresh_token_expires_at = None
+        user.failed_login_count = 0
+        user.locked_until = None
+        await session.commit()
+        log_security_event("auth.password_reset", user_id=user.id, email=user.email, source="cli")
+    print(f"Password changed for {email}. Sign in with it.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app.manage", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -128,6 +163,9 @@ def main(argv: list[str] | None = None) -> int:
     grant.add_argument("--verify", action="store_true", help="Mark the email verified (local testing)")
     grant.add_argument("--pro", action="store_true", help="Set the plan to Pro with no expiry (local testing)")
 
+    setpw = sub.add_parser("set-password", help="Set a new password for an account (asks for it)")
+    setpw.add_argument("email")
+
     revoke = sub.add_parser("revoke-admin", help="Revoke the admin role")
     revoke.add_argument("email")
     revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
@@ -138,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.command == "list-admins":
                 return await list_admins()
+            if args.command == "set-password":
+                return await set_password(args.email)
             if args.command == "grant-admin":
                 return await set_role(args.email, "admin", assume_yes=args.yes, verify=args.verify, pro=args.pro)
             return await set_role(args.email, "user", assume_yes=args.yes)
