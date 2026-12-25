@@ -132,6 +132,48 @@ class ToolingTests(unittest.TestCase):
             with self.assertRaises(tl.CatalogError):
                 self.tool(**bad)
 
+    def test_insert_cost_is_per_edge(self):
+        # box of 10 at 6001 -> 600.1 per insert; 3 edges -> 200.03 per edge; 15 min per edge
+        ins = self.tool(kind="insert", pack_qty="10", edges_per_insert="3", price_inr="6001", life_min="15")
+        self.assertAlmostEqual(ins.price_per_life_inr, 6001 / 30)
+        r = tl.cost_tool_list([{"kind": "insert", "diameter_mm": 6.8, "thread": "", "minutes": 7.5}], [ins], "aluminum", 80.0)
+        self.assertAlmostEqual(r["per_part_inr"], 7.5 / 15 * 6001 / 30, places=3)
+
+    def test_insert_needs_pack_and_edges(self):
+        for bad in ({"pack_qty": "", "edges_per_insert": "3"}, {"pack_qty": "10", "edges_per_insert": ""},
+                    {"pack_qty": "0", "edges_per_insert": "3"}, {"pack_qty": "2.5", "edges_per_insert": "3"}):
+            with self.assertRaises(tl.CatalogError):
+                self.tool(kind="insert", **bad)
+
+    def test_regrinds_spread_the_cost_over_every_life(self):
+        # tool 10,000; two regrinds at 2,000 each -> (10,000 + 4,000) / 3 per life
+        t = self.tool(price_inr="10000", regrinds="2", regrind_cost_inr="2000")
+        self.assertAlmostEqual(t.price_per_life_inr, 14000 / 3)
+        self.assertAlmostEqual(self.tool(price_inr="10000", pack_qty="5").price_per_life_inr, 2000.0)
+
+    def test_regrind_rows_are_validated(self):
+        for bad in ({"regrinds": "2"}, {"regrinds": "-1", "regrind_cost_inr": "5"}, {"regrinds": "x"}):
+            with self.assertRaises(tl.CatalogError):
+                self.tool(**bad)
+        with self.assertRaises(tl.CatalogError):
+            self.tool(kind="insert", pack_qty="10", edges_per_insert="3", regrinds="1", regrind_cost_inr="5")
+
+    def test_insert_cutter_competes_with_solid_end_mill(self):
+        solid = self.tool(tool_id="solid", kind="end mill", diameter_mm="20", price_inr="9000", life_min="60")
+        ins = self.tool(tool_id="ins", kind="insert", diameter_mm="20", pack_qty="10", edges_per_insert="2",
+                        price_inr="6000", life_min="20")
+        # solid: 150 INR/min; insert: 6000/20 per edge = 300 per 20 min = 15 INR/min
+        self.assertEqual(tl.select_tool([solid, ins], "end mill", 20.0, "aluminum").tool_id, "ins")
+        r = tl.cost_tool_list([{"kind": "end mill", "diameter_mm": 20.0, "thread": "", "minutes": 10.0}],
+                              [solid, ins], "aluminum", 80.0)
+        self.assertEqual(r["lines"][0]["kind"], "insert")
+        self.assertAlmostEqual(r["per_part_inr"], 150.0)
+
+    def test_old_catalogue_rows_are_unchanged(self):
+        t = self.tool()
+        self.assertEqual((t.pack_qty, t.edges_per_insert), (1, 1))
+        self.assertAlmostEqual(t.price_per_life_inr, 1000.0)
+
     def test_catalogue_file_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "cat.csv")

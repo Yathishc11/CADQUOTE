@@ -775,3 +775,29 @@ class SecurityEvent(Base):
     ip = Column(String(64), nullable=True)
     path = Column(String(300), nullable=True)
     details = Column(JSON, nullable=True)
+
+
+class ToolUsage(Base):
+    """Tool life one quote line uses, per tool and supplier (feeds the tool-life ledger).
+
+    Written when a quote is created. Only the latest version of a quote keeps its rows,
+    so revising a quote does not count the same work twice.
+    """
+    __tablename__ = "tool_usage"
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    quote_id = Column(UUID(), ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False, index=True)
+    quote_root_id = Column(UUID(), nullable=False, index=True)
+    user_id = Column(UUID(), nullable=False, index=True)
+    cad_file_id = Column(UUID(), nullable=True)
+    tool_id = Column(String(120), nullable=False, index=True)
+    supplier = Column(String(80), nullable=False)
+    kind = Column(String(24), nullable=False)
+    minutes = Column(Float, nullable=False)
+    life_min = Column(Float, nullable=False)
+    price_per_life_inr = Column(Float, nullable=False)
+    regrinds = Column(Integer, nullable=False, default=0)
+    price_each_inr = Column(Float, nullable=False, default=0.0)
+    regrind_cost_inr = Column(Float, nullable=False, default=0.0)
+    edges_per_insert = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

@@ -13,6 +13,7 @@ import QuoteBuilder from './pages/QuoteBuilder';
 import QuoteList from './pages/QuoteList';
 import QuoteDetail from './pages/QuoteDetail';
 import CustomersPage from './pages/CustomersPage';
+import ToolLibraryPage from './pages/ToolLibraryPage';
 import CustomerDetail from './pages/CustomerDetail';
 import AdminPricing from './pages/AdminPricing';
 import BillingPage from './pages/BillingPage';
@@ -96,6 +97,7 @@ function App() {
           <Route path="/quotes/:quoteId" element={app(<QuoteDetail />)} />
           <Route path="/quotes/:quoteId/edit" element={app(<QuoteBuilder />)} />
           <Route path="/customers" element={app(<CustomersPage />)} />
+          <Route path="/tools" element={app(<ToolLibraryPage />)} />
           <Route path="/customers/:customerId" element={app(<CustomerDetail />)} />
           <Route path="/settings" element={<Navigate to="/settings/account" replace />} />
           <Route path="/settings/account" element={app(<SettingsShell title="Account"><AccountSettings /></SettingsShell>)} />

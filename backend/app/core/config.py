@@ -200,13 +200,28 @@ class Settings(BaseSettings):
     # share of the legacy cycle time. On synthetic parts it ran at 0.07-0.66 of legacy
     # with no real timings to say which is right. 0 disables the floor.
     FEATURE_MODEL_MIN_RATIO: float = 0.5
+    # Operator load/unload/indicate time charged per part for each setup (min).
+    # 8 is the long-standing default; one real reference part suggests it is high.
+    HANDLING_MIN_PER_SETUP: float = 8.0
+    # One-time non-standard fixture charge: one fixture when a part needs at least
+    # FIXTURE_MIN_SETUPS setups or is warp-prone, costing FIXTURE_HOURS x machine rate
+    # per batch. 2.0 h is an unverified placeholder; set FIXTURE_HOURS=0 to turn it off.
+    FIXTURE_MIN_SETUPS: int = 3
+    FIXTURE_HOURS: float = 2.0
     # CSV tool catalogue for tool-list costing (see data/tool_catalog_template.csv); empty = legacy tooling.
     TOOL_CATALOG_PATH: str = ""
+    # The tool library shops browse and pick from (data/tool_catalog.csv, prices and tool life are
+    # assumptions marked "unverified"). Used for pricing only when a shop picks a tool on a quote,
+    # unless TOOL_CATALOG_PATH is set, which turns tool-list costing on for every quote.
+    TOOL_LIBRARY_PATH: str = str(Path(__file__).resolve().parents[2] / "data" / "tool_catalog.csv")
+    # How a tool use is priced from the catalogue: "average" = typical cost of that feature across
+    # all suppliers' matching tools (default); "direct" = the single cheapest matching tool.
+    TOOL_COST_MODE: str = "average"
     # Scrap allowance: off | shadow (reported, not charged) | on (charged on top of the risk factor).
     SCRAP_MODEL: str = "shadow"
     # Price from the pockets recognised in the B-rep. Off until the extractor has been checked
     # against real STEP files; when off they are still reported in the price details.
-    USE_BREP_POCKETS: bool = False
+    USE_BREP_POCKETS: bool = True  # switched on Dec 2026 at the owner's request; still unchecked on real STEP files
     HSTS_MAX_AGE_SECONDS: int = 63072000  # 2 years
     # Comma-separated Host header allowlist ("*" disables the check). Kept as
     # str for the same reason as ADMIN_EMAILS.

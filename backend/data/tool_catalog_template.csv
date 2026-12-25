@@ -1,1 +1,1 @@
-tool_id,supplier,series,kind,diameter_mm,thread,flutes,coating,iso_groups,price_inr,life_min,source,status
+tool_id,supplier,series,kind,diameter_mm,thread,flutes,coating,iso_groups,price_inr,life_min,source,status,pack_qty,edges_per_insert,regrinds,regrind_cost_inr,dia_min_mm,dia_max_mm

@@ -10,6 +10,8 @@ import type {
   SurfaceFinish,
   InspectionLevel,
   PricingRequest,
+  ToolLibraryResponse,
+  ToolCoverageResponse,
   PricingResponse,
   BatchPricingRequest,
   BatchPricingResponse,
@@ -520,6 +522,34 @@ export const updateCurrentUser = async (payload: UpdateProfileRequest): Promise<
     const response = await api.patch<UserProfile>('/auth/me', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    return response.data;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+// ============================================================================
+// Tool library
+// ============================================================================
+
+export const getToolLibrary = async (params: {
+  kind: string;
+  diameter_mm: number;
+  material?: string;
+  thread?: string;
+  supplier?: string;
+}): Promise<ToolLibraryResponse> => {
+  try {
+    const response = await api.get<ToolLibraryResponse>('/tools/library', { params });
+    return response.data;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const getToolCoverage = async (): Promise<ToolCoverageResponse> => {
+  try {
+    const response = await api.get<ToolCoverageResponse>('/tools/coverage');
     return response.data;
   } catch (error) {
     return handleError(error as AxiosError);

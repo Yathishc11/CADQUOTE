@@ -160,9 +160,16 @@ CUTTING_DATA: Dict[str, CuttingData] = {
     "aluminum": CuttingData("aluminum", 300.0, 400.0, 0.012, 120.0, 0.025, 700.0, 3),
     "brass": CuttingData("brass", 180.0, 220.0, 0.010, 100.0, 0.020, 800.0, 3),
     "plastic": CuttingData("plastic", 250.0, 300.0, 0.012, 120.0, 0.020, 300.0, 3),
-    "steel": CuttingData("steel", 150.0, 180.0, 0.007, 80.0, 0.014, 1700.0, 4),
+    "steel": CuttingData("steel", 150.0, 180.0, 0.007, 114.0, 0.019, 1700.0, 4,
+                         source="built-in typical value; vc_drill/fn_drill = 60% of the median Seco Feedmax SD203A/SD205A "
+                                "start values for SMG P1-P8, drill diameters 5-12 mm (Seco Holemaking catalogue 2026.2, "
+                                "cutting data pp.143-146): median vc 190 m/min, f 0.032 x D"),
     "stainless": CuttingData("stainless", 90.0, 110.0, 0.005, 45.0, 0.010, 2200.0, 4),
-    "titanium": CuttingData("titanium", 50.0, 60.0, 0.004, 30.0, 0.008, 1500.0, 4),
+    "titanium": CuttingData("titanium", 50.0, 60.0, 0.004, 33.0, 0.010, 1500.0, 4,
+                            source="built-in typical value; vc_drill/fn_drill = 60% of the median Seco Feedmax SD203A/SD205A "
+                                   "start values for SMG S11-S13 (Seco's titanium groups: low alloyed, TiAl6V4 and near-beta/beta; "
+                                   "confirmed in the catalogue's material-group table), drill diameters 5-12 mm "
+                                   "(Seco Holemaking catalogue 2026.2): median vc 55 m/min, f 0.017 x D"),
 }
 
 

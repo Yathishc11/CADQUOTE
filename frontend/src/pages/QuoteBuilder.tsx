@@ -7,6 +7,7 @@ import FileUpload from '@/components/FileUpload';
 import ModelViewer from '@/components/ModelViewer';
 import ConfigurationPanel from '@/components/ConfigurationPanel';
 import PricingDisplay from '@/components/PricingDisplay';
+import ToolPicker from '@/components/ToolPicker';
 import DFXAnalysis from '@/components/DFXAnalysis';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import CustomerPicker from '@/components/CustomerPicker';
@@ -296,6 +297,7 @@ const QuoteBuilder = () => {
   const [useQuoteSpecificPricing, setUseQuoteSpecificPricing] = useState(false);
   const [pricingOverrides, setPricingOverrides] = useState<PricingOverrides>({});
   const [toleranceTier, setToleranceTier] = useState<ToleranceTier>('general');
+  const [toolSelections, setToolSelections] = useState<Record<string, string>>({});
   const [rfqCommercialForm, setRfqCommercialForm] = useState<RFQCommercialFormState>(
     createDefaultRFQCommercialState(),
   );
@@ -311,11 +313,12 @@ const QuoteBuilder = () => {
   const pricingOverridesPayload = useMemo(() => {
     const base = buildPricingOverridesPayload(useQuoteSpecificPricing, pricingOverrides);
     // Tolerance always applies to pricing, independent of the override toggle.
+    const withTools = Object.keys(toolSelections).length > 0 ? { tool_selections: toolSelections } : {};
     if (toleranceTier === 'general') {
-      return base;
+      return Object.keys(withTools).length > 0 ? { ...(base ?? {}), ...withTools } : base;
     }
-    return { ...(base ?? {}), tolerance_tier: toleranceTier };
-  }, [useQuoteSpecificPricing, pricingOverrides, toleranceTier]);
+    return { ...(base ?? {}), ...withTools, tolerance_tier: toleranceTier };
+  }, [useQuoteSpecificPricing, pricingOverrides, toleranceTier, toolSelections]);
 
   const handlePricingOverridePatch = useCallback((patch: PricingOverrides) => {
     setUseQuoteSpecificPricing(true);
@@ -1380,6 +1383,7 @@ const QuoteBuilder = () => {
               pricingOverrides={pricingOverrides}
               onPricingOverridesChange={handlePricingOverridePatch}
             />
+            <ToolPicker pricing={pricing} selections={toolSelections} onChange={setToolSelections} />
             {customerForm}
             {rfqAndCommercialForm}
             <LineItemsEditor
@@ -1729,6 +1733,7 @@ const QuoteBuilder = () => {
                   pricingOverrides={pricingOverrides}
                   onPricingOverridesChange={handlePricingOverridePatch}
                 />
+                <ToolPicker pricing={activeMultiFile.pricing} selections={toolSelections} onChange={setToolSelections} />
               </div>
             )}
 

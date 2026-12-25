@@ -20,7 +20,7 @@ from app.core.middleware import (
     HTTPSRedirectMiddleware,
     SecurityHeadersMiddleware,
 )
-from app.api import files, config, quotes, auth, billing, public, customers, legal, admin
+from app.api import files, config, quotes, auth, billing, public, customers, legal, admin, tools
 from app.seed import seed_if_empty
 
 # Configure logging
@@ -177,6 +177,7 @@ app.include_router(public.router, prefix="/api")
 app.include_router(customers.router, prefix="/api")
 app.include_router(legal.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(tools.router, prefix="/api")
 
 # Serve company logos only. Never mount the whole upload dir: it also holds
 # quote PDFs and customer CAD files, which must stay behind authenticated

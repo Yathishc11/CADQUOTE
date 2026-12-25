@@ -244,6 +244,44 @@ export interface PricingOverrides {
   platform_commission_pct?: number;
   tolerance_tier?: ToleranceTier;
   lead_time_days?: number;
+  /** Tools picked from the tool library: "end mill:12" -> tool_id. */
+  tool_selections?: Record<string, string>;
+}
+
+export interface LibraryTool {
+  tool_id: string;
+  supplier: string;
+  series: string;
+  kind: string;
+  diameter_mm: number;
+  dia_min_mm: number | null;
+  dia_max_mm: number | null;
+  coating: string;
+  iso_groups: string[];
+  price_inr: number;
+  pack_qty: number;
+  life_min: number;
+  regrinds: number;
+  cost_per_min: number;
+  status: string;
+  price_is_from_price: boolean;
+}
+
+export interface ToolLibraryResponse {
+  kind: string;
+  diameter_mm: number;
+  material: string;
+  found: boolean;
+  count: number;
+  tools: LibraryTool[];
+  message?: string;
+  nearest?: { tool_id: string; supplier: string; diameter_mm: number }[];
+}
+
+export interface ToolCoverageResponse {
+  tools_in_library: number;
+  gap_count: number;
+  gaps: { kind: string; material: string; diameter_mm: number | null }[];
 }
 
 export interface ProcessRoutingOperation {

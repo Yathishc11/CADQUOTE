@@ -22,6 +22,7 @@ from app.services.threads import classify_threaded_holes
 from app.services.cutting import ConfigError, Hole, PartFeatures, Pocket, estimate_cycle, feature_tolerance_burden, get_config
 from app.services.requirements import apply_requirements
 from app.services.scrap import scrap_allowance, scrap_probability
+from app.services.tool_ledger import usage_from_tool_list
 from app.services.tooling import CatalogError, cost_tool_list, get_catalog
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,10 @@ class PricingInputs:
     # Exact B-rep holes ({diameter_mm, depth_mm, axis}); feeds the feature-based
     # cycle model, which times each hole from its diameter AND depth.
     brep_holes: Optional[List[Dict[str, Any]]] = None
+
+    # Tools a shop picked from the tool library: {"end mill:12": "<tool_id>"}. A picked tool
+    # is priced from its own price, life and regrinds instead of the feature average.
+    tool_selections: Optional[Dict[str, str]] = None
 
 
 @dataclass
@@ -568,7 +573,7 @@ class PricingEngine:
             setup_basis = "complexity_estimate"
         number_of_setups = base_setups + int(dfm_adjustments["extra_setups"])
 
-        handling_time_min = 8.0 * number_of_setups
+        handling_time_min = _clamp(float(getattr(settings, "HANDLING_MIN_PER_SETUP", 8.0)), 0.0, 60.0) * number_of_setups
 
         # The feature model applies tolerance to finishing and holes only, so the
         # legacy whole-part multiplier is dropped when it is in charge.
@@ -681,7 +686,10 @@ class PricingEngine:
         tool_list_costing: Optional[Dict[str, Any]] = None
         if feature_tool_uses:
             try:
-                catalog = get_catalog(getattr(settings, "TOOL_CATALOG_PATH", ""))
+                catalog_path = getattr(settings, "TOOL_CATALOG_PATH", "") or (
+                    getattr(settings, "TOOL_LIBRARY_PATH", "") if inputs.tool_selections else ""
+                )
+                catalog = get_catalog(catalog_path)
             except CatalogError as exc:
                 logger.error("Tool catalogue unusable, using legacy tooling cost: %s", exc)
                 catalog = None
@@ -690,7 +698,13 @@ class PricingEngine:
                 # Tool-list costing: each tool's cutting minutes / its life x its price. It
                 # replaces the per-hole and complexity guesses; the fixed per-material base and
                 # DFM special-tooling stay. Tools missing from the catalogue use the legacy rate.
-                tool_list_costing = cost_tool_list(feature_tool_uses, catalog, material_key, tooling_wear_rate_per_hour)
+                tool_list_costing = cost_tool_list(
+                    feature_tool_uses, catalog, material_key, tooling_wear_rate_per_hour,
+                    mode=getattr(settings, "TOOL_COST_MODE", "average"),
+                    selections=inputs.tool_selections,
+                )
+                # Tool life this order will use, per tool and supplier, for the tool-life ledger.
+                tool_list_costing["usage"] = usage_from_tool_list(tool_list_costing, inputs.quantity)
                 tooling_wear = tool_list_costing["per_part_inr"] * inputs.quantity
                 tooling_feature_add = dfm_adjustments["tooling_add"]
                 tooling_basis = "tool_list"
@@ -719,6 +733,27 @@ class PricingEngine:
             "nre_hours": round(nre_hours, 2),
             "nre_total": float(nre_total),
             "nre_cost_per_part": float(nre_per_part),
+        }
+
+        # D2b. Non-standard fixture: one per batch when the part needs many setups
+        # or is warp-prone (soft jaws / custom clamp). Hours are a placeholder.
+        fixture_hours = max(0.0, float(getattr(settings, "FIXTURE_HOURS", 0.0) or 0.0))
+        fixture_min_setups = int(getattr(settings, "FIXTURE_MIN_SETUPS", 3))
+        fixture_reasons = []
+        if number_of_setups >= fixture_min_setups:
+            fixture_reasons.append(f"{number_of_setups} setups")
+        if warp_prone:
+            fixture_reasons.append("warp risk")
+        fixture_count = 1 if (fixture_hours > 0 and fixture_reasons) else 0
+        fixture_total = _to_decimal(fixture_hours * fixture_count) * machine_rate_per_hour
+        fixture_per_part = fixture_total / _to_decimal(max(inputs.quantity, 1))
+        details["fixture"] = {
+            "fixture_count": fixture_count,
+            "fixture_hours": fixture_hours if fixture_count else 0.0,
+            "fixture_total": float(fixture_total),
+            "fixture_cost_per_part": float(fixture_per_part),
+            "reasons": fixture_reasons if fixture_count else [],
+            "basis": "assumed hours x machine rate (unverified)",
         }
 
         # D3. Warp control: stress relief is one furnace/oven cycle per batch.
@@ -846,6 +881,7 @@ class PricingEngine:
             + cam_cost_per_part
             + tooling_per_part
             + nre_per_part
+            + fixture_per_part
             + warp_stress_relief_per_part
             + finish_cost
             + inspection_cost
@@ -1067,7 +1103,7 @@ class PricingEngine:
             material_cost=round_price(material_cost),
             machining_cost=round_price(
                 machining_cost + setup_cost_per_part + cam_cost_per_part + tooling_per_part
-                + nre_per_part + warp_stress_relief_per_part
+                + nre_per_part + fixture_per_part + warp_stress_relief_per_part
             ),
             finish_cost=round_price(finish_cost),
             inspection_cost=round_price(inspection_cost),
@@ -1409,6 +1445,7 @@ async def calculate_pricing(
     min_order_value = _to_decimal(0)
 
     applied_overrides: Dict[str, Any] = {}
+    tool_selections: Optional[Dict[str, str]] = None
     if pricing_overrides:
         # Existing override fields
         if pricing_overrides.get("material_cost_per_kg") is not None:
@@ -1533,6 +1570,10 @@ async def calculate_pricing(
             lead_time_override_days = float(pricing_overrides["lead_time_days"])
             applied_overrides["lead_time_days"] = lead_time_override_days
 
+        if pricing_overrides.get("tool_selections"):
+            tool_selections = {str(k): str(v) for k, v in pricing_overrides["tool_selections"].items() if v}
+            applied_overrides["tool_selections"] = tool_selections
+
     # Optional explicit margin_factor function arg, preserved for compatibility.
     if margin_factor is not None:
         vendor_margin_pct = max(0.0, (float(margin_factor) - 1.0) * 100.0)
@@ -1594,6 +1635,7 @@ async def calculate_pricing(
         tolerance_tier=(tolerance_tier or "general").lower(),
         lead_time_override_days=lead_time_override_days,
         brep_holes=getattr(geometry, "brep_hole_data", None),
+        tool_selections=tool_selections,
     )
 
     result = pricing_engine.calculate_price(inputs)

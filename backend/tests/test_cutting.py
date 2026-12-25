@@ -273,3 +273,12 @@ class FlatVsCurvedFinishingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DrillingDataTests(unittest.TestCase):
+    def test_steel_and_titanium_drilling_follow_seco_derating(self):
+        s, t = c.CUTTING_DATA["steel"], c.CUTTING_DATA["titanium"]
+        self.assertEqual((s.vc_drill, s.fn_drill_per_mm), (114.0, 0.019))
+        self.assertEqual((t.vc_drill, t.fn_drill_per_mm), (33.0, 0.010))
+        self.assertIn("Seco", s.source)
+        self.assertEqual(s.status, "unverified")
