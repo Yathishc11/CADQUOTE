@@ -239,11 +239,52 @@ export interface PricingOverrides {
   machine_efficiency_rate?: number;
   machine_setup_time_hours?: number;
   machine_name?: string;
+  /** Catalog machine row to price with. */
+  machine_rate_id?: string;
   margin_factor?: number;
   vendor_margin_pct?: number;
   platform_commission_pct?: number;
   tolerance_tier?: ToleranceTier;
   lead_time_days?: number;
+  /** Tools picked from the tool library: "end mill:12" -> tool_id. */
+  tool_selections?: Record<string, string>;
+}
+
+export interface LibraryTool {
+  tool_id: string;
+  supplier: string;
+  series: string;
+  kind: string;
+  diameter_mm: number;
+  dia_min_mm: number | null;
+  dia_max_mm: number | null;
+  coating: string;
+  iso_groups: string[];
+  price_inr: number;
+  pack_qty: number;
+  life_min: number;
+  total_life_min?: number;
+  regrinds: number;
+  cost_per_min: number;
+  status: string;
+  price_is_from_price: boolean;
+}
+
+export interface ToolLibraryResponse {
+  kind: string;
+  diameter_mm: number;
+  material: string;
+  found: boolean;
+  count: number;
+  tools: LibraryTool[];
+  message?: string;
+  nearest?: { tool_id: string; supplier: string; diameter_mm: number }[];
+}
+
+export interface ToolCoverageResponse {
+  tools_in_library: number;
+  gap_count: number;
+  gaps: { kind: string; material: string; diameter_mm: number | null }[];
 }
 
 export interface ProcessRoutingOperation {
@@ -798,4 +839,24 @@ export interface QuoteAttachment {
   file_size: number;
   share_with_customer: boolean;
   created_at: string | null;
+}
+
+export interface ToolStockItem {
+  tool_id: string;
+  supplier: string;
+  in_library: boolean;
+  units_on_hand: number;
+  used_min: number;
+  series?: string;
+  kind?: string;
+  diameter_mm?: number;
+  life_min?: number;
+  regrinds?: number;
+  total_life_min?: number;
+  remaining_min?: number;
+  pending_this_grind_min?: number;
+  regrinds_done?: number;
+  units_to_buy?: number;
+  state?: 'ok' | 'low' | 'out';
+  counted_from?: string;
 }

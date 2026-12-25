@@ -5,30 +5,35 @@ import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './components/AuthProvider';
 import ProtectedRoute from './components/ProtectedRoute';
 import PublicOnlyRoute from './components/PublicOnlyRoute';
-import LandingPage from './pages/LandingPage';
-import LoginPage from './pages/LoginPage';
-import SignupPage from './pages/SignupPage';
-import HomePage from './pages/HomePage';
-import QuoteBuilder from './pages/QuoteBuilder';
-import QuoteList from './pages/QuoteList';
-import QuoteDetail from './pages/QuoteDetail';
-import CustomersPage from './pages/CustomersPage';
-import CustomerDetail from './pages/CustomerDetail';
-import AdminPricing from './pages/AdminPricing';
-import BillingPage from './pages/BillingPage';
-import AccountSettings from './pages/AccountSettings';
 import SettingsShell from './components/SettingsShell';
-import PublicQuotePage from './pages/PublicQuotePage';
-import LegalPage from './pages/LegalPage';
-import HelpPage from './pages/HelpPage';
-import PricingPage from './pages/PricingPage';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import ResetPasswordPage from './pages/ResetPasswordPage';
-import VerifyEmailPage from './pages/VerifyEmailPage';
 import NotFoundPage from './pages/NotFoundPage';
 import CookieConsent from './components/CookieConsent';
 import { ToastProvider } from './components/Toast';
 import { SkeletonPage } from './components/ui';
+
+// Every page is its own chunk. Previously only the admin page was split, so
+// the landing page and the customer share link (/q/:token, opened on
+// phones) downloaded the whole app plus three.js before showing anything.
+const LandingPage = lazy(() => import('./pages/LandingPage'));
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const SignupPage = lazy(() => import('./pages/SignupPage'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const QuoteBuilder = lazy(() => import('./pages/QuoteBuilder'));
+const QuoteList = lazy(() => import('./pages/QuoteList'));
+const QuoteDetail = lazy(() => import('./pages/QuoteDetail'));
+const CustomersPage = lazy(() => import('./pages/CustomersPage'));
+const ToolLibraryPage = lazy(() => import('./pages/ToolLibraryPage'));
+const CustomerDetail = lazy(() => import('./pages/CustomerDetail'));
+const AdminPricing = lazy(() => import('./pages/AdminPricing'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const AccountSettings = lazy(() => import('./pages/AccountSettings'));
+const PublicQuotePage = lazy(() => import('./pages/PublicQuotePage'));
+const LegalPage = lazy(() => import('./pages/LegalPage'));
+const HelpPage = lazy(() => import('./pages/HelpPage'));
+const PricingPage = lazy(() => import('./pages/PricingPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
 
 // Admin-only and heavy (charts): kept out of everyone else's bundle.
 const AdminPage = lazy(() => import('./pages/AdminPage'));
@@ -65,6 +70,7 @@ function App() {
     <AuthProvider>
       <ToastProvider>
       <Router>
+        <Suspense fallback={<SkeletonPage />}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/q/:token" element={<PublicQuotePage />} />
@@ -100,6 +106,7 @@ function App() {
           <Route path="/quotes/:quoteId" element={app(<QuoteDetail />)} />
           <Route path="/quotes/:quoteId/edit" element={app(<QuoteBuilder />)} />
           <Route path="/customers" element={app(<CustomersPage />)} />
+          <Route path="/tools" element={app(<ToolLibraryPage />)} />
           <Route path="/customers/:customerId" element={app(<CustomerDetail />)} />
           <Route path="/settings" element={<Navigate to="/settings/account" replace />} />
           <Route path="/settings/account" element={app(<SettingsShell title="Account"><AccountSettings /></SettingsShell>)} />
@@ -125,6 +132,7 @@ function App() {
           <Route path="/billing" element={<Moved to="/settings/billing" />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
+        </Suspense>
         <CookieConsent />
       </Router>
       </ToastProvider>

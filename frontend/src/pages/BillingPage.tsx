@@ -5,7 +5,10 @@ import { buttonClasses } from '@/components/ui';
 import { PLANS, type Plan } from '@/content/plans';
 import { useAuth } from '@/components/AuthProvider';
 
-const CONTACT_EMAIL = 'bhargav191007@gmail.com';
+// Set VITE_CONTACT_EMAIL to the business sales/billing address for each
+// deployment. The fallback is the previous hardcoded address, kept only so an
+// unconfigured build still shows somewhere to write to.
+const CONTACT_EMAIL = import.meta.env.VITE_CONTACT_EMAIL || 'bhargav191007@gmail.com';
 
 const BillingPage = () => {
   const { user } = useAuth();
@@ -127,7 +130,7 @@ const BillingPage = () => {
         <div className="mx-auto max-w-2xl rounded-2xl border border-primary-200 dark:border-primary-500/30 bg-primary-50 dark:bg-primary-500/10 p-5 text-center">
           <p className="flex items-center justify-center gap-2 text-sm font-semibold text-primary-900 dark:text-primary-300">
             <Mail className="w-4 h-4" />
-            Online payments are launching soon.
+            Plans are activated manually for now.
           </p>
           <p className="mt-1 text-sm text-primary-800 dark:text-primary-300">
             To activate {requested === 'enterprise' ? 'an Enterprise plan' : 'Professional'} today, email{' '}
@@ -140,7 +143,7 @@ const BillingPage = () => {
       )}
 
       <p className="text-center text-xs text-ink-subtle">
-        Prices exclude GST. Cancel anytime — your quotes and customer records stay accessible.
+        Prices exclude GST. Plans are activated by our team and invoiced; if you stop, your quotes and customer records stay accessible.
       </p>
     </div>
   );

@@ -33,7 +33,7 @@ try:  # pragma: no cover - import guard exercised implicitly
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
     # OCP 8.x renamed the static downcast TopoDS.Face_s -> TopoDS.Face.
@@ -42,6 +42,18 @@ try:  # pragma: no cover - import guard exercised implicitly
     OCP_AVAILABLE = True
 except ImportError:  # pragma: no cover
     OCP_AVAILABLE = False
+
+try:  # pragma: no cover - pocket recognition needs these extra OCP pieces
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    from app.services.pockets import FaceNode, find_pockets
+
+    POCKETS_AVAILABLE = OCP_AVAILABLE
+except ImportError:  # pragma: no cover
+    POCKETS_AVAILABLE = False
+
+_MAX_POCKET_FACES = 3000  # beyond this the face graph is too slow to build per upload
 
 # A hole must sweep (close to) a full circle; internal corner fillets are
 # quarter/half cylinders and must not count as drilled holes.
@@ -81,6 +93,8 @@ class BRepFeatures:
     # Distinct solid bodies in the file: >1 means an assembly was uploaded,
     # which cannot be quoted as a single machined part.
     solid_count: int = 1
+    # Closed pockets found by app.services.pockets: [{area_cm2, depth_mm, min_corner_radius_mm, ...}].
+    pockets: List[Dict[str, Any]] = field(default_factory=list)
     # Total area of planar faces (mm2). The rest of the surface is curved and
     # needs slower, finer 3D finishing; see services/cutting.py.
     planar_area_mm2: float = 0.0
@@ -94,6 +108,7 @@ class BRepFeatures:
             "brep_hole_data": self.holes or None,
             "solid_count": self.solid_count,
             "planar_area_mm2": self.planar_area_mm2 or None,
+            "brep_pocket_data": self.pockets or None,
         }
 
 
@@ -153,6 +168,70 @@ def _face_area(face) -> float:
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(face, props)
     return float(props.Mass())
+
+
+def _extract_pockets(shape) -> List[Dict[str, Any]]:
+    """Build the face graph from the solid and find its closed pockets.
+
+    NOT YET RUN AGAINST REAL STEP FILES: written against the OCP API without a kernel to test on.
+    It must be validated on real parts before its output is allowed to change a price (the
+    USE_BREP_POCKETS setting keeps it report-only until then). Any failure returns [] so
+    the rest of the analysis is unaffected.
+    """
+    if not POCKETS_AVAILABLE:
+        return []
+    try:
+        face_map = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
+        if face_map.Extent() > _MAX_POCKET_FACES:
+            logger.info("Pocket search skipped: %s faces", face_map.Extent())
+            return []
+
+        nodes: List[FaceNode] = []
+        for index in range(1, face_map.Extent() + 1):
+            face = _to_face(face_map.FindKey(index))
+            adaptor = BRepAdaptor_Surface(face)
+            surface_type = adaptor.GetType()
+            box = Bnd_Box()
+            BRepBndLib.AddOptimal_s(face, box, True, False)
+            lo, hi = box.CornerMin(), box.CornerMax()
+            bbox_min = (float(lo.X()), float(lo.Y()), float(lo.Z()))
+            bbox_max = (float(hi.X()), float(hi.Y()), float(hi.Z()))
+            area = _face_area(face)
+            reversed_face = face.Orientation() == TopAbs_REVERSED
+
+            if surface_type == GeomAbs_Plane:
+                plane = adaptor.Plane()
+                d = plane.Axis().Direction()
+                n = (float(d.X()), float(d.Y()), float(d.Z()))
+                if reversed_face:
+                    n = (-n[0], -n[1], -n[2])
+                loc = plane.Location()
+                offset = n[0] * float(loc.X()) + n[1] * float(loc.Y()) + n[2] * float(loc.Z())
+                wire_props = GProp_GProps()
+                BRepGProp.LinearProperties_s(BRepTools.OuterWire_s(face), wire_props)
+                nodes.append(FaceNode(index, "plane", area, n, offset, bbox_min=bbox_min, bbox_max=bbox_max,
+                                      perimeter_mm=float(wire_props.Mass())))
+            elif surface_type == GeomAbs_Cylinder:
+                cylinder = adaptor.Cylinder()
+                d = cylinder.Axis().Direction()
+                nodes.append(FaceNode(index, "cylinder", area, (float(d.X()), float(d.Y()), float(d.Z())), 0.0,
+                                      radius_mm=float(cylinder.Radius()), concave=reversed_face,
+                                      bbox_min=bbox_min, bbox_max=bbox_max))
+            else:
+                nodes.append(FaceNode(index, "other", area, bbox_min=bbox_min, bbox_max=bbox_max))
+
+        edge_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces)
+        adjacency = set()
+        for index in range(1, edge_faces.Extent() + 1):
+            ids = sorted({face_map.FindIndex(f) for f in edge_faces.FindFromIndex(index)})
+            if len(ids) == 2:  # a seam edge lists one face twice; a free edge lists one
+                adjacency.add((ids[0], ids[1]))
+        return find_pockets(nodes, sorted(adjacency))
+    except Exception as exc:  # never let pocket search break the analysis
+        logger.warning("Pocket extraction failed: %s", exc)
+        return []
 
 
 def analyze_step_brep(file_path: str) -> Optional[BRepFeatures]:
@@ -314,6 +393,7 @@ def analyze_step_brep(file_path: str) -> Optional[BRepFeatures]:
             bbox_mm=bbox_mm,
             solid_count=solid_count,
             planar_area_mm2=planar_area_mm2,
+            pockets=_extract_pockets(shape),
         )
     except Exception as exc:
         logger.warning("B-rep analysis failed for %s: %s", file_path, exc)

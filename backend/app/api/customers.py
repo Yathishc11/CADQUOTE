@@ -69,7 +69,9 @@ async def list_customers(
     """List customers with quote aggregates, most recently active first."""
     query = (
         select(Customer, *_AGGREGATES)
-        .outerjoin(Quote, Quote.customer_id == Customer.id)
+        # Superseded revisions are history, not separate quotes: counting them
+        # inflated quote_count and total_quoted_value on every edit.
+        .outerjoin(Quote, (Quote.customer_id == Customer.id) & Quote.superseded_at.is_(None))
         .where(Customer.user_id == current_user.id)
         .group_by(Customer.id)
         .order_by(func.max(Quote.created_at).desc().nullslast(), Customer.created_at.desc())
@@ -122,7 +124,7 @@ async def get_customer(
     """Customer detail with quote aggregates."""
     customer = await _get_owned_customer(db, current_user, customer_id)
     result = await db.execute(
-        select(*_AGGREGATES).where(Quote.customer_id == customer.id)
+        select(*_AGGREGATES).where(Quote.customer_id == customer.id, Quote.superseded_at.is_(None))
     )
     return _to_response(customer, result.one())
 
@@ -163,7 +165,7 @@ async def list_customer_quotes(
     customer = await _get_owned_customer(db, current_user, customer_id)
     result = await db.execute(
         select(Quote)
-        .where(Quote.customer_id == customer.id)
+        .where(Quote.customer_id == customer.id, Quote.superseded_at.is_(None))
         .order_by(Quote.created_at.desc())
     )
     quotes = result.scalars().all()

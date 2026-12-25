@@ -26,6 +26,9 @@ interface ConfigurationPanelProps {
   onQuoteSpecificPricingEnabledChange?: (enabled: boolean) => void;
   pricingOverrides?: PricingOverrides;
   onPricingOverridesChange?: (overrides: PricingOverrides) => void;
+  /** Machine the user picked; sent to pricing whether or not overrides are on. */
+  machineRateId?: string | null;
+  onMachineRateChange?: (id: string) => void;
   onMaterialChange: (id: string) => void;
   onSurfaceFinishChange: (id: string) => void;
   onInspectionLevelChange: (id: string) => void;
@@ -44,6 +47,8 @@ const ConfigurationPanel = ({
   onQuoteSpecificPricingEnabledChange,
   pricingOverrides = {},
   onPricingOverridesChange,
+  machineRateId = null,
+  onMachineRateChange,
   onMaterialChange,
   onSurfaceFinishChange,
   onInspectionLevelChange,
@@ -74,7 +79,8 @@ const ConfigurationPanel = ({
         setInspections(insps);
         setMachineRates(machines);
 
-        const defaultMachine = machines.find((m) => m.is_default) ?? machines[0];
+        const chosenMachine = machineRateId ? machines.find((m) => m.id === machineRateId) : undefined;
+        const defaultMachine = chosenMachine ?? machines.find((m) => m.is_default) ?? machines[0];
         if (defaultMachine) {
           setSelectedMachineId(defaultMachine.id);
         }
@@ -311,6 +317,10 @@ const ConfigurationPanel = ({
 
   const handleMachineSelect = (id: string) => {
     setSelectedMachineId(id);
+    // The dropdown used to change nothing unless the override toggle was on.
+    // The chosen machine now always reaches pricing (by catalog id); the
+    // toggle only controls editing its individual rates below.
+    onMachineRateChange?.(id);
     if (!quoteSpecificPricingEnabled || !onPricingOverridesChange) {
       return;
     }

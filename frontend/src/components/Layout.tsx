@@ -26,6 +26,7 @@ import {
   UserCog,
   MoreHorizontal,
   ChevronRight,
+  Wrench,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { QuoteListItem } from '@/types';
@@ -46,6 +47,7 @@ const NAV: Array<{ path: string; icon: LucideIcon; label: string; group: 'worksp
   { path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', group: 'workspace' },
   { path: '/quotes', icon: FolderOpen, label: 'Quotes', group: 'workspace' },
   { path: '/customers', icon: Users, label: 'Customers', group: 'workspace' },
+  { path: '/tools', icon: Wrench, label: 'Tool library', group: 'workspace' },
   // Every shop tunes its own rates here; edits are private to the workspace.
   { path: '/settings/rates', icon: SlidersHorizontal, label: 'Cost Master', group: 'settings' },
   { path: '/settings/billing', icon: CreditCard, label: 'Billing', group: 'settings' },

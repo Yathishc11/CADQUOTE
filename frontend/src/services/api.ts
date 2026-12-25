@@ -10,6 +10,9 @@ import type {
   SurfaceFinish,
   InspectionLevel,
   PricingRequest,
+  ToolLibraryResponse,
+  ToolCoverageResponse,
+  ToolStockItem,
   PricingResponse,
   BatchPricingRequest,
   BatchPricingResponse,
@@ -520,6 +523,61 @@ export const updateCurrentUser = async (payload: UpdateProfileRequest): Promise<
     const response = await api.patch<UserProfile>('/auth/me', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    return response.data;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+// ============================================================================
+// Tool library
+// ============================================================================
+
+export const getToolLibrary = async (params: {
+  kind: string;
+  diameter_mm: number;
+  material?: string;
+  thread?: string;
+  supplier?: string;
+}): Promise<ToolLibraryResponse> => {
+  try {
+    const response = await api.get<ToolLibraryResponse>('/tools/library', { params });
+    return response.data;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const getToolStock = async (): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.get<{ tools: ToolStockItem[] }>('/tools/stock');
+    return response.data.tools;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const setToolStock = async (body: { tool_id: string; supplier: string; units_on_hand: number; restart_life?: boolean }): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.put<{ tools: ToolStockItem[] }>('/tools/stock', body);
+    return response.data.tools;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const removeToolStock = async (tool_id: string, supplier: string): Promise<ToolStockItem[]> => {
+  try {
+    const response = await api.delete<{ tools: ToolStockItem[] }>('/tools/stock', { params: { tool_id, supplier } });
+    return response.data.tools;
+  } catch (error) {
+    return handleError(error as AxiosError);
+  }
+};
+
+export const getToolCoverage = async (): Promise<ToolCoverageResponse> => {
+  try {
+    const response = await api.get<ToolCoverageResponse>('/tools/coverage');
     return response.data;
   } catch (error) {
     return handleError(error as AxiosError);

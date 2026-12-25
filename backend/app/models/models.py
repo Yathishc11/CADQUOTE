@@ -573,6 +573,8 @@ class GeometryAnalysis(Base):
     face_count = Column(Integer, nullable=True)
     # Area of planar faces (cm2, exact B-rep): flat areas finish faster than curved ones.
     planar_area_cm2 = Column(Float, nullable=True)
+    # Closed pockets found in the B-rep: [{area_cm2, depth_mm, min_corner_radius_mm, perimeter_mm}].
+    brep_pocket_data = Column(JSON, nullable=True)
     # Per-hole detail: [{diameter_mm, depth_mm, axis}, ...]
     brep_hole_data = Column(JSON, nullable=True)
     
@@ -773,3 +775,71 @@ class SecurityEvent(Base):
     ip = Column(String(64), nullable=True)
     path = Column(String(300), nullable=True)
     details = Column(JSON, nullable=True)
+
+
+class ToolUsage(Base):
+    """Tool life one quote line uses, per tool and supplier (feeds the tool-life ledger).
+
+    Written when a quote is created. Only the latest version of a quote keeps its rows,
+    so revising a quote does not count the same work twice.
+    """
+    __tablename__ = "tool_usage"
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    quote_id = Column(UUID(), ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False, index=True)
+    quote_root_id = Column(UUID(), nullable=False, index=True)
+    user_id = Column(UUID(), nullable=False, index=True)
+    cad_file_id = Column(UUID(), nullable=True)
+    tool_id = Column(String(120), nullable=False, index=True)
+    supplier = Column(String(80), nullable=False)
+    kind = Column(String(24), nullable=False)
+    minutes = Column(Float, nullable=False)
+    life_min = Column(Float, nullable=False)
+    price_per_life_inr = Column(Float, nullable=False)
+    regrinds = Column(Integer, nullable=False, default=0)
+    price_each_inr = Column(Float, nullable=False, default=0.0)
+    regrind_cost_inr = Column(Float, nullable=False, default=0.0)
+    edges_per_insert = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ShopToolStock(Base):
+    """Units of a tool a shop holds. Life used since ``counted_from`` comes from ``tool_usage``."""
+    __tablename__ = "shop_tool_stock"
+    __table_args__ = (UniqueConstraint("user_id", "tool_id", "supplier", name="uq_shop_tool_stock"),)
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    tool_id = Column(String(120), nullable=False)
+    supplier = Column(String(80), nullable=False)
+    units_on_hand = Column(Integer, nullable=False, default=1)
+    # Usage before this moment is ignored, so recounting stock restarts the life used.
+    counted_from = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ToolCatalogEntry(Base):
+    """One tool of the shared tool library (price, size, life). Loaded into memory for pricing."""
+    __tablename__ = "tool_catalog"
+
+    id = Column(UUID(), primary_key=True, default=uuid.uuid4)
+    tool_id = Column(String(120), nullable=False, index=True)
+    supplier = Column(String(80), nullable=False)
+    series = Column(String(160), nullable=False, default="")
+    kind = Column(String(24), nullable=False)
+    diameter_mm = Column(Float, nullable=False)
+    thread = Column(String(20), nullable=False, default="")
+    flutes = Column(Integer, nullable=True)
+    coating = Column(String(60), nullable=False, default="")
+    iso_groups = Column(String(30), nullable=False)          # "N;P"
+    price_inr = Column(Float, nullable=False)
+    life_min = Column(Float, nullable=False)
+    source = Column(Text, nullable=False)
+    status = Column(String(12), nullable=False, default="unverified")
+    pack_qty = Column(Integer, nullable=False, default=1)
+    edges_per_insert = Column(Integer, nullable=False, default=1)
+    regrinds = Column(Integer, nullable=False, default=0)
+    regrind_cost_inr = Column(Float, nullable=False, default=0.0)
+    dia_min_mm = Column(Float, nullable=True)
+    dia_max_mm = Column(Float, nullable=True)

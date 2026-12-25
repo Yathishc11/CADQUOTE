@@ -433,7 +433,20 @@ async def login(
     # Password is correct. If the account carries a second factor, it must be
     # satisfied before any token is issued — a valid password alone must not
     # produce a session.
-    if user.totp_enabled and user.totp_secret:
+    if user.totp_enabled:
+        # Fail closed: totp_secret is decrypted on read and comes back None when
+        # FIELD_ENCRYPTION_KEY is missing, rotated or wrong. Gating on the
+        # secret as well as the flag silently downgraded every 2FA account to
+        # password-only in that case.
+        if not user.totp_secret:
+            log_security_event(
+                "auth.login", request=request, user_id=user.id, email=user.email,
+                outcome="failure", reason="totp_secret_unreadable",
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Two-factor verification is temporarily unavailable. Please contact support.",
+            )
         submitted = (payload.totp_code or "").strip()
         if not submitted:
             log_security_event(

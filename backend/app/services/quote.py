@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, or_, select, desc
+from sqlalchemy import func, or_, select, desc, update
 from sqlalchemy.orm import selectinload
 
 from app.models.models import (
@@ -54,6 +54,15 @@ def apply_line_items(quote: Quote, line_items: Optional[List[Dict[str, Any]]]) -
     quote.line_items = items
     quote.engine_total = engine
     quote.total_price = max(engine + adjustment, Decimal("0")).quantize(_CENT)
+    # Keep the unit price consistent with the adjusted total: a discount used
+    # to lower total_price while unit_price (and the margin shown from it)
+    # stayed at the engine figure.
+    quantity = max(int(quote.quantity or 1), 1)
+    quote.unit_price = (quote.total_price / Decimal(quantity)).quantize(_CENT)
+
+
+class QuoteRevisionConflict(ValueError):
+    """The quote cannot be revised in its current state (maps to HTTP 409)."""
 
 
 def family_root_id(quote: Quote) -> uuid.UUID:
@@ -82,6 +91,14 @@ async def link_previous_version(
         raise ValueError("Quote to revise not found")
     if previous.superseded_at is not None:
         raise ValueError("A newer version of this quote already exists; edit the latest version")
+    # A customer decision is final. Revising an accepted quote used to hide it
+    # from the list and move the customer's link to a new SENT version, so the
+    # same link could be accepted again at a different price.
+    if previous.status in (QuoteStatus.ACCEPTED, QuoteStatus.DECLINED):
+        raise QuoteRevisionConflict(
+            "This quote already has a customer response and cannot be revised. "
+            "Duplicate it as a new quote instead."
+        )
 
     root_id = family_root_id(previous)
     root = previous if root_id == previous.id else await db.get(Quote, root_id)
@@ -392,3 +409,31 @@ async def update_quote_status(
     if quote:
         quote.status = status
         await db.commit()
+
+
+async def record_customer_response(
+    db: AsyncSession,
+    quote_id: uuid.UUID,
+    action: str,
+    note: Optional[str],
+    blocked_statuses: tuple = (QuoteStatus.ACCEPTED, QuoteStatus.DECLINED),
+) -> bool:
+    """Record accept/decline in one conditional UPDATE.
+
+    A read-check-write in Python let two concurrent responses (double-click,
+    two recipients of the link) both pass the "not yet responded" check, and
+    the later write silently replaced the earlier decision. The WHERE clause
+    makes the first response win; the caller turns False into a 409.
+    Does not commit.
+    """
+    result = await db.execute(
+        update(Quote)
+        .where(Quote.id == quote_id, Quote.status.notin_(blocked_statuses))
+        .values(
+            status=QuoteStatus.ACCEPTED if action == "accept" else QuoteStatus.DECLINED,
+            customer_response_note=(note or "").strip() or None,
+            responded_at=datetime.utcnow(),
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.rowcount == 1

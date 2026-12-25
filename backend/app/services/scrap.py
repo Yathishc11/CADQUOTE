@@ -18,6 +18,11 @@ more scrap) at a plausible size. Replace them with your own logged scrap using
 ``blend_with_history`` below, which shrinks the model toward what your shop
 actually scrapped, in proportion to how many parts you have logged.
 
+The yield arithmetic matches CNC Cookbook's G-Wizard Estimator, which takes a single scrap
+allowance (5 % by default) and divides good parts per hour by it. That site publishes no scrap
+rate by job type, so the drivers here (tolerance, material, machine time, stock removed, complexity,
+quantity) are engineering judgement, not CNC Cookbook data.
+
 The warp-prone surcharge in the pricing engine already carries its own 12 %
 remake allowance; ``warp_prone=True`` here skips that risk to avoid charging it twice.
 Pure standard library.
@@ -29,7 +34,9 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 
 SCRAP_COEFFICIENTS: Dict[str, Any] = {
     "base": 0.010,
-    "tolerance": {"general": 0.000, "precision": 0.010, "tight": 0.030},
+    "tolerance": {"general": 0.000, "precision": 0.010, "tight": 0.030},   # whole-part tier
+    # Per toleranced feature when tolerances are given per feature (reamed hole / bored hole / tight face).
+    "per_precision_feature": 0.004, "per_tight_feature": 0.010, "feature_tolerance_cap": 0.030,
     "material": {"aluminum": 0.000, "brass": 0.000, "plastic": 0.010, "steel": 0.003,
                  "stainless": 0.008, "titanium": 0.020},
     "thin_wall_mm": 1.5,          # walls thinner than this risk distortion or breakthrough
@@ -39,9 +46,25 @@ SCRAP_COEFFICIENTS: Dict[str, Any] = {
     "threads_in_hard": 0.004,     # per tapped hole in stainless / titanium (tap breakage), capped below
     "threads_in_hard_cap": 0.020,
     "per_extra_setup": 0.004,     # each setup beyond the first adds a chance of a datum error
+    # Exposure: every machine-hour is a chance of tool wear, chatter or a crash. Probability of at
+    # least one such event in t hours is 1 - exp(-rate * t); a long, heavily roughed part has more hours.
+    "hazard_per_hour": 0.004,
+    # Stress release: removing most of the stock lets locked-in stress move the part.
+    # Applies above this removed fraction, rising to the value at 100 % removed.
+    "stress_removal_start": 0.5, "stress_removal": 0.010,
+    # Complexity (0 simple .. 1 very complex, from surface area^1.5 / volume): thin, ribbed or
+    # deeply featured shapes are harder to hold and to inspect.
+    "complexity": 0.015,
+    # Learning effect: early pieces of a run scrap more while the program and fixture are proven.
+    # Per-piece probability is scaled by 1 + boost / sqrt(quantity): x2 at 1 piece, x1.3 at 10, x1.1 at 100.
+    "first_run_boost": 1.0,
     "max": 0.300,
     "history_weight": 20.0,       # pseudo-parts of prior belief when blending with logged scrap
 }
+
+# CNC Cookbook's G-Wizard Estimator defaults its scrap allowance to 5 % of production. Reported beside
+# the model's figure for comparison only; the site publishes no breakdown by job type.
+CNC_COOKBOOK_DEFAULT_ALLOWANCE = 0.05
 
 
 def scrap_probability(
@@ -53,11 +76,28 @@ def scrap_probability(
     tapped_holes: int = 0,
     warp_prone: bool = False,
     coefficients: Optional[Mapping[str, Any]] = None,
+    *,
+    quantity: int = 1,
+    complexity_norm: float = 0.0,
+    removal_fraction: Optional[float] = None,
+    cycle_hours: float = 0.0,
+    tolerance_classes: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, Any]:
-    """Probability a piece is scrapped, with each contributing term listed."""
+    """Probability a piece is scrapped, with each contributing term listed.
+
+    Independent risks combine as 1 - prod(1 - p_i). The result is then scaled for the learning
+    effect of a short run. ``tolerance_classes`` (counts of "precision" and "tight" features)
+    replaces the whole-part tier when tolerances are given per feature.
+    """
     c = coefficients or SCRAP_COEFFICIENTS
     terms: Dict[str, float] = {"base": c["base"]}
-    terms["tolerance"] = c["tolerance"].get(tolerance_tier, 0.0)
+    if tolerance_classes is not None:
+        terms["tolerance"] = min(
+            c["per_precision_feature"] * int(tolerance_classes.get("precision", 0))
+            + c["per_tight_feature"] * int(tolerance_classes.get("tight", 0)),
+            c["feature_tolerance_cap"])
+    else:
+        terms["tolerance"] = c["tolerance"].get(tolerance_tier, 0.0)
     terms["material"] = c["material"].get(material_key, 0.005)
     if not warp_prone and min_wall_mm is not None and 0 < min_wall_mm < c["thin_wall_mm"]:
         terms["thin_wall"] = c["thin_wall"]
@@ -67,9 +107,25 @@ def scrap_probability(
         terms["threads_in_hard"] = min(c["threads_in_hard"] * tapped_holes, c["threads_in_hard_cap"])
     if number_of_setups > 1:
         terms["setups"] = c["per_extra_setup"] * (number_of_setups - 1)
-    p = min(sum(terms.values()), c["max"])
-    return {"probability": round(p, 5), "terms": {k: round(v, 5) for k, v in terms.items() if v},
-            "capped": sum(terms.values()) > c["max"]}
+    if cycle_hours > 0:
+        terms["machine_time"] = 1.0 - math.exp(-c["hazard_per_hour"] * cycle_hours)
+    if removal_fraction is not None and not warp_prone and removal_fraction > c["stress_removal_start"]:
+        span = max(1.0 - c["stress_removal_start"], 1e-9)
+        terms["stress_release"] = c["stress_removal"] * min((removal_fraction - c["stress_removal_start"]) / span, 1.0)
+    if complexity_norm > 0:
+        terms["complexity"] = c["complexity"] * min(max(complexity_norm, 0.0), 1.0)
+
+    survive = 1.0
+    for v in terms.values():
+        survive *= 1.0 - min(max(v, 0.0), 0.999)
+    steady = 1.0 - survive
+    boost = 1.0 + c["first_run_boost"] / math.sqrt(max(int(quantity), 1))
+    p = min(steady * boost, c["max"])
+    return {"probability": round(p, 5), "steady_state_probability": round(steady, 5),
+            "first_run_factor": round(boost, 3),
+            "terms": {k: round(v, 5) for k, v in terms.items() if v},
+            "capped": steady * boost > c["max"],
+            "reference_cnc_cookbook_default": CNC_COOKBOOK_DEFAULT_ALLOWANCE}
 
 
 def scrap_allowance(

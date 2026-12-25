@@ -270,3 +270,83 @@ commercial product, and keep the source PDFs out of the repository.
 - machine specs per machine in the catalog (needs a migration);
 - a per-quote confidence range from the calibration error;
 - toolpath-length estimates (new dependencies).
+
+## Update: scrap, pockets, complexity (Dec 2026)
+
+**Scrap** (`services/scrap.py`, `SCRAP_MODEL=shadow`). CNC Cookbook publishes only a single default
+scrap allowance of 5 % (G-Wizard Estimator) using the same `n / (1 - p)` yield logic; it has no scrap data by job
+type. The per-job probability here is therefore judgement, not measurement. Independent risks combine as
+`1 - prod(1 - p_i)`: base 1.0 %, tolerance (per-feature classes), material, thin walls, deep holes, tapped holes in
+stainless/titanium, extra setups, machine hours, stress release when more than half the stock is removed, and
+complexity. The total is multiplied by `1 + 1/sqrt(quantity)` (first-run learning) and capped at 30 %. Fit the
+coefficients from logged scrap before turning it on; "on" stacks with the existing 5-20 % risk factor.
+
+**Complexity** is `surface_area^1.5 / volume` (a shape ratio, about 14.7 for a solid cube), normalised to 0..1 over
+14..32. It is not a feature count; thin plates read as complex.
+
+**Pockets** (`services/pockets.py`, `brep._extract_pockets`). Closed pockets are found from the face graph. The OCP
+adapter has never been run on a real STEP file. Results are stored (`brep_pocket_data`, migration `20261224_0031`)
+and reported in `details.feature_model.brep_pockets`; they are priced only when `USE_BREP_POCKETS=true`. Open pockets,
+shoulders, slots and 3D pockets are not recognised.
+
+Migrations `20261224_0030` and `20261224_0031` have not been run; test them on a copy first.
+
+### Drilling speeds and feeds (Dec 2026)
+
+Built-in drilling values for steel and titanium were raised using the Seco
+Holemaking catalogue 2026.2 start values for Feedmax SD203A/SD205A solid
+carbide drills (Ø5-12 mm, median over the material groups), at 60% of Seco's
+figure to allow for ordinary machines and coolant:
+
+| Material | Before (vc, fn/D) | Now (vc, fn/D) | Seco median |
+|---|---|---|---|
+| Steel (SMG P1-P8) | 80 m/min, 0.014 | 114 m/min, 0.019 | 190 m/min, 0.032 |
+| Titanium (SMG S11-S13) | 30 m/min, 0.008 | 33 m/min, 0.010 | 55 m/min, 0.017 |
+
+Aluminium and stainless were left unchanged (already within the 60% band; a 60%
+figure would have made stainless slower). The 60% factor is a judgement. The
+S11-S13 = titanium mapping is confirmed by the catalogue's material-group table
+(S12 = TiAl6V4, kc1.1 1500, mc 0.24, which also matches the model's titanium kc1/mc). A Ø10 x 30 mm steel hole drills in
+about 2.9 s instead of 5.6 s. Values stay `unverified` until checked against
+real hole times. The extracted Seco table is kept outside the repository.
+
+### Tool catalogue: pack size, regrinds, inserts (Dec 2026)
+
+`services/tooling.py` now accepts four optional columns after `status`:
+`pack_qty` (pieces in the pack the price is quoted for; the price is the PACK price),
+`edges_per_insert`, `regrinds` and `regrind_cost_inr`.
+
+- Solid tool cost per life = (price of one tool + regrinds x regrind price) / (1 + regrinds),
+  with `life_min` the life of one grind (every regrind assumed to restore it).
+- Insert (`kind=insert`) cost per life = price of one insert / edges; `life_min` is the minutes
+  one edge lasts, and `diameter_mm` is the milling-cutter diameter the insert is used in. An
+  insert row competes with solid end mills for that cutter size: whichever has the lower
+  cost per minute is chosen, and the output line shows `kind: insert`.
+- Rows without a tool life are still rejected. Life values built from "typical" knowledge
+  rather than shop or manufacturer data must carry `status=unverified` and say so in `source`.
+
+## Tool cost by feature average, and the tool-life ledger (Dec 2026)
+
+**Why.** Pricing each hole or pocket with the single cheapest catalogue tool ties a quote to one
+supplier's list price (Seco carbide drills are ~INR 11-14k each). A quote should carry what that
+*kind of feature* typically costs to cut.
+
+**How (`TOOL_COST_MODE=average`, the default; `direct` keeps the old behaviour).**
+`tooling.average_tool_cost` takes every catalogue tool that could do the use: same kind and ISO
+group, diameter within +-20 % (at least +-1 mm), taps by thread, spot drills any size, series rows
+by their `dia_min_mm`-`dia_max_mm` range (thread `ANY` for a series-level tap). Each tool's cost per
+minute is `(price/pack + regrinds x regrind cost) / (1 + regrinds) / edges / life_min`, so tool
+life and the maximum regrind count are inside every number. Each supplier counts once, by the
+median of its tools; the suppliers are averaged. Cost of a use = minutes x that average. A line
+reports the supplier mix and the min-max range so the spread is visible.
+
+**Ledger (`services/tool_ledger.py`).** `usage_from_tool_list` turns a quote's tool list into
+minutes per tool and supplier (an averaged line is split by supplier share); it is stored in the
+price details under `tooling.tool_list.usage`. `ToolLedger.forecast()` adds quotes up and, assuming
+every quote converts, reports lives consumed, tools / inserts to buy, regrinds to do, cash at
+replacement and what the quotes have accrued so far. Persisting the ledger in a table is not done
+(it needs a migration); today it is computed from the stored price details or kept in memory.
+
+**Limits.** Misumi "From" prices are the lowest variant of a series and understate larger sizes.
+Life and regrind counts are assumptions, `unverified`. Misumi end mill, drill and reamer prices
+were not in the pages read, so those categories still rest on Seco and Widia rows.

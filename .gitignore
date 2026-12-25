@@ -81,5 +81,10 @@ backend/tests/*
 !backend/tests/test_cutting.py
 !backend/tests/test_calibration.py
 !backend/tests/test_phase23.py
+!backend/tests/test_pockets.py
 backend/pytest.ini
 test_*.stl
+
+# Tool library data lives in the database; never commit supplier catalogue files.
+backend/data/tool_catalog.csv
+backend/data/tool_backup*.csv
